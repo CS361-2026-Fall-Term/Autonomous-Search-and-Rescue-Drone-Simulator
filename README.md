@@ -6,3 +6,4 @@
 - Andrew Gustafson
 - Connor Powers
 - Abdul Wahid Khan  
+- Muhammad Ali Badar Bajwa
