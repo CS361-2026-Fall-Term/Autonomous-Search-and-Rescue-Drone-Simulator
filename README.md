@@ -5,4 +5,4 @@
 - Aung Aung Myint Myat
 - Andrew Gustafson
 - Connor Powers
-  
+- Abdul Wahid Khan  
