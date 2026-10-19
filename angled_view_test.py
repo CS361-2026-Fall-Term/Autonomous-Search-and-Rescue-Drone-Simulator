@@ -26,6 +26,11 @@ class Drone:
     def __init__(self, x, y, t):
         self.pos = (x,y)
         self.texture = t
+
+"""
+class InputButton:
+    pos = (SCREEN_WIDTH / 18, SCREEN_HEIGHT - SCREEN_HEIGHT / 6)
+"""
         
 
 class Tile:
@@ -61,6 +66,10 @@ moun = pygame.image.load("images/mountain_tile_p.png").convert_alpha()
 moun_b = pygame.transform.scale(moun, (TILE_W*2, TILE_H*2))
 moun = pygame.transform.scale(moun, (TILE_W, TILE_H))
 
+coords = pygame.image.load("images/coordinates.png").convert_alpha()
+coords = pygame.transform.scale(coords, (SCREEN_WIDTH / 6, SCREEN_HEIGHT / 12))
+coords_rect = coords.get_rect(center = (SCREEN_HEIGHT / 12, SCREEN_HEIGHT - SCREEN_HEIGHT / 24))
+
 
 background = pygame.image.load("old/background_test1.jpg").convert()
 background = pygame.transform.scale(background, (SCREEN_WIDTH,SCREEN_HEIGHT))
@@ -89,6 +98,7 @@ REFS = [(0,6),(2,5),(4,4)]
 tiles = [[Tile((5-HEIGHTS[i][j]) * TILE_H*0.04,TILE_M[i][j]) for j in range(NUM_TILES_W)] for i in range(NUM_TILES_H)]
 # print(tiles)
 
+
 for i in REFS:
     t = tiles[i[0]][i[1]]
     tiles[i[0]][i[1]+1].ref = t
@@ -102,6 +112,9 @@ while running:
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
             running = False
+        if event.type == pygame.MOUSEBUTTONDOWN: # might needa move this further down
+            if coords_rect.collidepoint(event.pos):
+                print("Working...")
 
     # fill the screen with a color to wipe away anything from last frame
     screen.blit(background, (0, 0))
@@ -127,6 +140,9 @@ while running:
             elif t.icon_num == 3:
                 screen.blit(moun_b, (j*(TILE_W), ((i*(TILE_H/2)-(TILE_H/4)-t.plus))))
     # pygame.draw.circle(screen, "red", player_pos, pow(30, player_pos.y/500))
+
+    screen.blit(coords, (0, SCREEN_HEIGHT - SCREEN_HEIGHT / 12))
+
     keys = pygame.key.get_pressed()
     # if keys[pygame.K_w]:
     #     player_pos.y -= pow(300 * dt, player_pos.y/400)
