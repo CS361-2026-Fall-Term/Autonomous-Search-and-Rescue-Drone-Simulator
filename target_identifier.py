@@ -1,72 +1,194 @@
-def get_cell(grid, pos):
-    col, row = pos
-    return grid[row][col]
+"""
+Target identification: drone FOV, visibility, and object classification.
 
-def get_fov_cells(drone_pos, heading, grid_size, depth=5, half_width=2):
+Grid format matches the environment code (TILE_M):
+  - grid is a list of rows (or a numpy array), indexed grid[y][x]
+  - each cell holds a tile code (int) or a Tile object with .icon_num
+Positions are (x, y): x = column, y = row.
+"""
+
+# Tile codes (same numbers as TILE_M in the environment code)
+EMPTY = 0
+TREE = 1
+MOUNTAIN = 2
+BIG_MOUNTAIN = 3        # top-left tile of a 2x2 mountain
+BIG_MOUNTAIN_PART = 4   # other three tiles of a 2x2 mountain
+
+BLOCKING_TILES = {MOUNTAIN, BIG_MOUNTAIN, BIG_MOUNTAIN_PART}
+
+# Visibility rules
+TREE_FACTOR = 0.5         # each tree in the way halves visibility
+IDENTIFY_THRESHOLD = 75   # at or above: true type is reported
+DETECT_THRESHOLD = 25     # at or above: reported as UNKNOWN
+
+DIRECTIONS = {
+    "N": (0, -1),
+    "E": (1, 0),
+    "S": (0, 1),
+    "W": (-1, 0),
+}
+
+
+def get_cell(grid, pos: tuple) -> int:
+    """Return the tile code at (x, y). Works with ints or Tile objects."""
+    x, y = pos
+    cell = grid[y][x]
+    return getattr(cell, "icon_num", cell)
+
+
+def get_fov_cells(drone_pos: tuple, heading: str, grid_size: tuple,
+                  depth: int = 5, half_width: int = 2) -> list:
     """
-    Return cells (column, row) inside the drone's cone-shaped FOV.
+    Return cells (x, y) inside the drone's cone-shaped FOV.
 
-    drone_pos: (column, row)
-    heading: "N", "E", "S", or "W"
-    grid_size: (number_of_columns, number_of_rows)
-    depth: maximum number of cells forward
-    half_width: maximum cone width on either side of its center
+    Args:
+        drone_pos: (x, y) of the drone.
+        heading: "N", "E", "S", or "W".
+        grid_size: (width, height) of the grid.
+        depth: Maximum number of cells forward.
+        half_width: Maximum cone width on either side of its center.
     """
-    col, row = drone_pos
-    num_cols, num_rows = grid_size
-
-    # Direction the drone is facing.
-    directions = {
-        "N": (0, -1),
-        "E": (1, 0),
-        "S": (0, 1),
-        "W": (-1, 0)
-    } 
-
-    if heading not in directions:
+    if heading not in DIRECTIONS:
         raise ValueError("Heading must be N, E, S, or W")
 
-    dc, dr = directions[heading]
+    x, y = drone_pos
+    width, height = grid_size
+    dx, dy = DIRECTIONS[heading]
 
-    # Perpendicular direction to the drone's heading.
-    perp_col = -dr
-    perp_row = dc
+    # Perpendicular to the heading, used to widen the cone.
+    perp_x = -dy
+    perp_y = dx
 
     visible_cells = []
 
     for distance in range(1, depth + 1):
-        # Width increases with distance, up to half_width.
-        width = min(distance - 1, half_width)
+        cone_width = min(distance - 1, half_width)
 
-        # Center of this row of the cone.
-        center_col = col + dc * distance
-        center_row = row + dr * distance
+        center_x = x + dx * distance
+        center_y = y + dy * distance
 
-        for offset in range(-width, width + 1):
-            target_col = center_col + perp_col * offset
-            target_row = center_row + perp_row * offset
+        for offset in range(-cone_width, cone_width + 1):
+            target_x = center_x + perp_x * offset
+            target_y = center_y + perp_y * offset
 
-            # Ignore cells outside the grid.
-            if (0 <= target_col < num_cols and
-                    0 <= target_row < num_rows):
-                visible_cells.append((target_col, target_row))
+            if 0 <= target_x < width and 0 <= target_y < height:
+                visible_cells.append((target_x, target_y))
 
     return visible_cells
 
 
-def get_visibility(grid, drone_pos, cell):
-    """Return 0-100 based on trees/mountains in between."""
-    pass
+def step_toward(start: int, end: int) -> int:
+    return 1 if end > start else -1
 
-def classify(obj_type, visibility):
-    """Return obj_type, 'UNKNOWN', or None."""
-    if visibility >= 75:
+
+def get_path_cells(drone_pos: tuple, heading: str, cell: tuple) -> list:
+    """
+    Return the cells between the drone and the target, not including either.
+
+    No diagonal steps: the path goes straight forward along the heading
+    until it is level with the target, then sideways to the target.
+    This keeps the path inside the cone.
+    """
+    if heading not in DIRECTIONS:
+        raise ValueError("Heading must be N, E, S, or W")
+
+    x, y = drone_pos
+    target_x, target_y = cell
+    path = []
+
+    if heading in ("N", "S"):
+        # Forward = along y, then sideways = along x.
+        while y != target_y:
+            y += step_toward(y, target_y)
+            path.append((x, y))
+        while x != target_x:
+            x += step_toward(x, target_x)
+            path.append((x, y))
+    else:
+        # Forward = along x, then sideways = along y.
+        while x != target_x:
+            x += step_toward(x, target_x)
+            path.append((x, y))
+        while y != target_y:
+            y += step_toward(y, target_y)
+            path.append((x, y))
+
+    # Drop the target cell itself.
+    if path and path[-1] == cell:
+        path.pop()
+
+    return path
+
+
+def get_visibility(grid, drone_pos: tuple, cell: tuple, heading: str) -> int:
+    """
+    Return visibility from 0 to 100 for a target cell.
+
+    Each tree on the path halves visibility.
+    Any mountain tile on the path blocks visibility completely.
+    Terrain in the target cell itself does not count.
+    """
+    visibility = 100
+
+    for pos in get_path_cells(drone_pos, heading, cell):
+        tile = get_cell(grid, pos)
+
+        if tile in BLOCKING_TILES:
+            return 0
+
+        if tile == TREE:
+            visibility *= TREE_FACTOR
+
+    return int(visibility)
+
+
+def classify(obj_type: str, visibility: int):
+    """Return the true type, 'UNKNOWN', or None."""
+    if visibility >= IDENTIFY_THRESHOLD:
         return obj_type
-    elif visibility >= 25:
-        return 'UNKNOWN'
+    elif visibility >= DETECT_THRESHOLD:
+        return "UNKNOWN"
     else:
         return None
 
-def scan(grid, objects, drone_pos, heading):
-    """Combine the above; return list of detections."""
-    pass
+
+def scan(grid, objects: dict, drone_pos: tuple, heading: str,
+         depth: int = 5, half_width: int = 2) -> list:
+    """
+    Scan cells in the drone's FOV.
+
+    Args:
+        grid: Rows of tile codes (like TILE_M), indexed grid[y][x].
+        objects: Dict mapping (x, y) to object type, e.g. {(3, 4): "PERSON"}.
+        drone_pos: (x, y) of the drone.
+        heading: "N", "E", "S", or "W".
+
+    Returns:
+        List of (position, reported_type, visibility).
+        Objects below the detection threshold are left out.
+    """
+    height = len(grid)
+    width = len(grid[0]) if height > 0 else 0
+
+    fov_cells = get_fov_cells(drone_pos, heading, (width, height),
+                              depth, half_width)
+
+    detections = []
+
+    for cell in fov_cells:
+        if cell not in objects:
+            continue
+
+        visibility = get_visibility(grid, drone_pos, cell, heading)
+        reported_type = classify(objects[cell], visibility)
+
+        if reported_type is not None:
+            detections.append((cell, reported_type, visibility))
+
+    return detections
+
+
+def get_pois(detections: list) -> list:
+    """Return positions (x, y) worth investigating (seen but not identified)."""
+    return [pos for pos, reported_type, visibility in detections
+            if reported_type == "UNKNOWN"]
