@@ -71,7 +71,7 @@ coords = pygame.transform.scale(coords, (SCREEN_WIDTH / 6, SCREEN_HEIGHT / 12))
 coords_rect = coords.get_rect(center = (SCREEN_HEIGHT / 12, SCREEN_HEIGHT - SCREEN_HEIGHT / 24))
 
 
-background = pygame.image.load("old/background_test1.jpg").convert()
+background = pygame.image.load("images/background.jpg").convert()
 background = pygame.transform.scale(background, (SCREEN_WIDTH,SCREEN_HEIGHT))
 
 player_y = 0
@@ -118,6 +118,7 @@ while running:
 
     # fill the screen with a color to wipe away anything from last frame
     screen.blit(background, (0, 0))
+    
     mouse_pos = pygame.mouse.get_pos()
     mouse_tile = [int(mouse_pos[0]/TILE_W), int(mouse_pos[1]/(TILE_H/2))]
     # print(mouse_pos)
