@@ -5,10 +5,10 @@ import random
 
 pygame.init()
 SCREEN_WIDTH = 800
-SCREEN_HEIGHT = 1200
+SCREEN_HEIGHT = 600
 screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
-NUM_TILES_W = 8
-NUM_TILES_H = 10
+NUM_TILES_W = 10
+NUM_TILES_H = 8
 TILE_W = int(SCREEN_WIDTH/NUM_TILES_W)
 TILE_H = int(SCREEN_HEIGHT/((NUM_TILES_H+1)*0.5))
 
@@ -19,20 +19,37 @@ dt = 0
 P_MAX = TILE_W / 5
 P_RATE = (TILE_W * 2)/300
 print(P_RATE)
+
+class Drone:
+    pos = None
+    texture = None
+    def __init__(self, x, y, t):
+        self.pos = (x,y)
+        self.texture = t
+        
+
 class Tile:
     plus:int = 0
     icon_num:int = 0
-
-    def __init__(self, icon_num=0):
+    e:int = 0
+    ref = None
+    def __init__(self, e = 0, icon_num=0):
         self.icon_num = icon_num
+        self.plus = e
+        self.e = e
     def hover(self):
-        if self.plus <= P_MAX:
+        if self.icon_num == 4:
+            self.ref.hover()
+            self.ref.hover()
+        elif self.plus <= P_MAX+self.e:
             self.plus += P_RATE
     def check(self):
-        if self.plus > 0:
+        
+        if self.plus > self.e:
             self.plus -= P_RATE
         else:
-            self.plus = 0
+            self.plus = self.e
+
 
 player_pos = pygame.Vector2(screen.get_width() / 2, screen.get_height() / 2)
 
@@ -41,6 +58,7 @@ base = pygame.transform.scale(base, (TILE_W, TILE_H))
 tree = pygame.image.load("images/tree_tile_p.png").convert_alpha()
 tree = pygame.transform.scale(tree, (TILE_W, TILE_H))
 moun = pygame.image.load("images/mountain_tile_p.png").convert_alpha()
+moun_b = pygame.transform.scale(moun, (TILE_W*2, TILE_H*2))
 moun = pygame.transform.scale(moun, (TILE_W, TILE_H))
 
 
@@ -49,8 +67,33 @@ background = pygame.transform.scale(background, (SCREEN_WIDTH,SCREEN_HEIGHT))
 
 player_y = 0
 
-tiles = [[Tile(random.randint(1,5)) for j in range(NUM_TILES_W)] for i in range(NUM_TILES_H)]
+HEIGHTS = [[5,5,4,3,2,1,0,0,1,2],
+           [5,4,3,3,2,1,1,1,2,2],
+           [4,4,3,2,1,1,1,1,2,3],
+           [3,3,3,2,1,1,1,2,3,3],
+           [3,3,2,1,1,1,1,2,3,4],
+           [3,2,2,1,1,1,1,2,3,3],
+           [3,2,2,1,1,1,1,2,2,3],
+           [2,2,2,1,1,1,1,2,3,3]]
+
+TILE_M =[[0,1,1,1,1,2,3,4,1,1],
+        [0,0,1,1,0,2,4,4,1,1],
+        [0,0,0,1,2,3,4,2,1,1],
+        [0,1,0,2,2,4,4,2,0,1],
+        [0,1,1,1,3,4,1,1,0,1],
+        [1,1,1,2,4,4,1,2,0,0],
+        [0,1,1,1,2,2,1,1,0,0],
+        [1,1,1,0,2,0,1,1,1,0]]
+REFS = [(0,6),(2,5),(4,4)]
+
+tiles = [[Tile((5-HEIGHTS[i][j]) * TILE_H*0.04,TILE_M[i][j]) for j in range(NUM_TILES_W)] for i in range(NUM_TILES_H)]
 # print(tiles)
+
+for i in REFS:
+    t = tiles[i[0]][i[1]]
+    tiles[i[0]][i[1]+1].ref = t
+    tiles[i[0]+1][i[1]+1].ref = t
+    tiles[i[0]+1][i[1]].ref = t
 
 screen_man_t = 0
 while running:
@@ -78,10 +121,11 @@ while running:
                 screen.blit(tree, (j*(TILE_W), i*(TILE_H/2)-t.plus))
             elif t.icon_num == 2: 
                 screen.blit(moun, (j*(TILE_W), i*(TILE_H/2)-t.plus))
-            else:
+            elif t.icon_num == 0:
                 
                 screen.blit(base, (j*(TILE_W), i*(TILE_H/2)-t.plus))
-
+            elif t.icon_num == 3:
+                screen.blit(moun_b, (j*(TILE_W), ((i*(TILE_H/2)-(TILE_H/4)-t.plus))))
     # pygame.draw.circle(screen, "red", player_pos, pow(30, player_pos.y/500))
     keys = pygame.key.get_pressed()
     # if keys[pygame.K_w]:
