@@ -2,6 +2,9 @@ import pytest
 
 from target_identifier import (
     EMPTY, TREE, MOUNTAIN, BIG_MOUNTAIN, BIG_MOUNTAIN_PART,
+    heading_from_move,
+    find_person,
+    place_objects,
     get_fov_cells,
     get_path_cells,
     get_visibility,
@@ -9,6 +12,12 @@ from target_identifier import (
     scan,
     get_pois,
 )
+
+
+class FakeTile:
+    """Stand-in for the Tile class in gui_stuff.py."""
+    def __init__(self, icon_num):
+        self.icon_num = icon_num
 
 
 def make_empty_grid(width=5, height=5):
@@ -150,10 +159,6 @@ def test_visibility_on_non_square_grid():
 
 def test_works_with_tile_objects():
     # Environment code stores Tile objects with an icon_num attribute.
-    class FakeTile:
-        def __init__(self, icon_num):
-            self.icon_num = icon_num
-
     grid = [[FakeTile(EMPTY) for _ in range(5)] for _ in range(5)]
     grid[1][2] = FakeTile(TREE)
     assert get_visibility(grid, (2, 0), (2, 3), "S") == 50
@@ -228,3 +233,96 @@ def test_get_pois_returns_only_unknown():
 
 def test_get_pois_empty_when_nothing_unknown():
     assert get_pois([((2, 1), "PERSON", 100)]) == []
+
+
+def test_find_person():
+    detections = [((2, 3), "UNKNOWN", 50), ((1, 2), "PERSON", 100)]
+    assert find_person(detections) == (1, 2)
+    assert find_person([((2, 3), "UNKNOWN", 50)]) is None
+
+
+# --- Heading ---
+
+def test_heading_cardinal_moves():
+    assert heading_from_move((2, 2), (2, 1), "S") == "N"
+    assert heading_from_move((2, 2), (3, 2), "N") == "E"
+    assert heading_from_move((2, 2), (2, 3), "N") == "S"
+    assert heading_from_move((2, 2), (1, 2), "N") == "W"
+
+
+def test_heading_no_move_keeps_last():
+    assert heading_from_move((2, 2), (2, 2), "E") == "E"
+
+
+def test_heading_diagonal_keeps_last_if_it_matches():
+    # Moving down-right while already facing E: keep E
+    assert heading_from_move((2, 2), (3, 3), "E") == "E"
+    # Moving down-right while already facing S: keep S
+    assert heading_from_move((2, 2), (3, 3), "S") == "S"
+
+
+def test_heading_diagonal_picks_vertical_otherwise():
+    # Moving down-right while facing N: switch to S
+    assert heading_from_move((2, 2), (3, 3), "N") == "S"
+    # Moving up-left while facing E: switch to N
+    assert heading_from_move((2, 2), (1, 1), "E") == "N"
+
+
+def test_scan_works_after_diagonal_move():
+    grid = make_empty_grid()
+    heading = heading_from_move((1, 0), (2, 1), "N")
+    assert heading == "S"
+    detections = scan(grid, {(2, 3): "PERSON"}, (2, 1), heading)
+    assert detections == [((2, 3), "PERSON", 100)]
+
+
+# --- Environment compatibility ---
+
+def test_negative_one_tile_counts_as_clear():
+    # The random map in gui_stuff.py uses -1 as an empty tile
+    grid = make_empty_grid()
+    grid[1][2] = -1
+    assert get_visibility(grid, (2, 0), (2, 3), "S") == 100
+
+
+def test_scan_on_tile_objects():
+    # Same shape as game.tile_map.tiles in gui_stuff.py
+    grid = [[FakeTile(EMPTY) for _ in range(20)] for _ in range(16)]
+    grid[1][2] = FakeTile(TREE)
+    objects = {(2, 2): "PERSON", (3, 3): "ROCK"}
+    detections = scan(grid, objects, (2, 0), "S")
+    assert ((2, 2), "UNKNOWN", 50) in detections
+    assert ((3, 3), "UNKNOWN", 50) in detections
+
+
+# --- Object placement ---
+
+def test_place_objects_counts():
+    grid = make_empty_grid(width=10, height=10)
+    objects = place_objects(grid, {"PERSON": 1, "ANIMAL": 3, "ROCK": 2}, seed=1)
+    types = list(objects.values())
+    assert types.count("PERSON") == 1
+    assert types.count("ANIMAL") == 3
+    assert types.count("ROCK") == 2
+
+
+def test_place_objects_avoids_mountains_and_excluded():
+    grid = make_empty_grid()
+    for x in range(5):
+        grid[2][x] = MOUNTAIN
+    objects = place_objects(grid, {"ROCK": 10}, exclude=[(0, 0)], seed=2)
+    for (x, y) in objects:
+        assert grid[y][x] != MOUNTAIN
+        assert (x, y) != (0, 0)
+
+
+def test_place_objects_same_seed_same_layout():
+    grid = make_empty_grid(width=10, height=10)
+    assert place_objects(grid, seed=42) == place_objects(grid, seed=42)
+
+
+def test_place_objects_too_many_raises():
+    grid = make_empty_grid(width=2, height=2)
+    with pytest.raises(ValueError):
+        place_objects(grid, {"ROCK": 5})
+        
