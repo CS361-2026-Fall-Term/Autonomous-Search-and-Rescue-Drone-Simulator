@@ -27,7 +27,7 @@ def get_frontiers(known_map) -> list:
     return frontiers
 
 
-def nearest_frontier(known_map, position: tuple) -> tuple | None:
+def nearest_frontier(known_map, position: tuple) -> tuple:
     """
     Find the nearest reachable frontier to the given position.
 
