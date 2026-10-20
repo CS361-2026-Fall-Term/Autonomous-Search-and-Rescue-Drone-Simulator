@@ -3,6 +3,8 @@ import pytest
 from target_identifier import (
     EMPTY, TREE, MOUNTAIN, BIG_MOUNTAIN, BIG_MOUNTAIN_PART,
     heading_from_move,
+    heading_toward,
+    inspect,
     find_person,
     place_objects,
     get_fov_cells,
@@ -325,4 +327,36 @@ def test_place_objects_too_many_raises():
     grid = make_empty_grid(width=2, height=2)
     with pytest.raises(ValueError):
         place_objects(grid, {"ROCK": 5})
-        
+
+
+# --- Close inspection ---
+
+
+def test_heading_toward():
+    assert heading_toward((2, 2), (2, 0)) == "N"
+    assert heading_toward((2, 2), (2, 4)) == "S"
+    assert heading_toward((2, 2), (4, 3)) == "E"
+    assert heading_toward((2, 2), (0, 2)) == "W"
+    assert heading_toward((2, 2), (3, 3)) == "S"   # tie goes to N/S
+
+
+def test_inspect_from_above_always_identifies():
+    grid = make_empty_grid()
+    grid[2][2] = TREE                    # person standing under a tree
+    assert inspect(grid, {(2, 2): "PERSON"}, (2, 2), (2, 2)) == "PERSON"
+
+
+def test_inspect_adjacent_clear_view():
+    grid = make_empty_grid()
+    assert inspect(grid, {(2, 3): "ANIMAL"}, (2, 2), (2, 3)) == "ANIMAL"
+
+
+def test_inspect_through_tree_is_unknown():
+    grid = make_empty_grid()
+    grid[2][2] = TREE
+    assert inspect(grid, {(2, 3): "ROCK"}, (2, 1), (2, 3)) == "UNKNOWN"
+
+
+def test_inspect_empty_tile_returns_none():
+    grid = make_empty_grid()
+    assert inspect(grid, {}, (2, 2), (2, 3)) is None

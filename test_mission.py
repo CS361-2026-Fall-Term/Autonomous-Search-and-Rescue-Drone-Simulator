@@ -1,0 +1,172 @@
+from target_identifier import EMPTY, TREE
+from mission import Mission
+
+
+def make_empty_grid(width=7, height=7):
+    return [[EMPTY for _ in range(width)] for _ in range(height)]
+
+
+# --- Heading and scanning ---
+
+def test_on_move_updates_heading():
+    m = Mission(make_empty_grid(), {}, heading="N")
+    m.on_move((2, 2), (3, 3))       # diagonal down-right while facing N
+    assert m.heading == "S"
+
+
+def test_look_at_start_finds_person_in_view():
+    m = Mission(make_empty_grid(), {(3, 2): "PERSON"}, heading="S")
+    assert m.look((3, 0)) == ("found", (3, 2))
+    assert m.found == (3, 2)
+
+
+def test_person_in_clear_view_is_found():
+    m = Mission(make_empty_grid(), {(3, 3): "PERSON"})
+    action = m.on_move((3, 0), (3, 1))
+    assert action == ("found", (3, 3))
+    assert m.found == (3, 3)
+
+
+def test_nothing_happens_after_person_found():
+    m = Mission(make_empty_grid(), {(3, 3): "PERSON", (2, 4): "ANIMAL"})
+    m.on_move((3, 0), (3, 1))
+    assert m.on_move((3, 1), (3, 2)) is None
+    assert m.on_arrival((3, 2)) is None
+
+
+def test_identified_animal_is_ignored():
+    m = Mission(make_empty_grid(), {(3, 3): "ANIMAL"})
+    assert m.on_move((3, 0), (3, 1)) is None
+    assert m.known[(3, 3)] == "ANIMAL"
+    assert m.queue == []
+
+
+# --- Investigating unknowns ---
+
+def test_unknown_object_starts_investigation():
+    grid = make_empty_grid()
+    grid[2][3] = TREE                       # blocks part of the view
+    m = Mission(grid, {(3, 3): "PERSON"})
+    action = m.on_move((3, 0), (3, 1))
+    assert action == ("investigate", (3, 3))
+    assert m.current_poi == (3, 3)
+    assert m.known[(3, 3)] == "UNKNOWN"
+
+
+def test_second_unknown_is_queued_not_started():
+    grid = make_empty_grid()
+    grid[2][3] = TREE
+    m = Mission(grid, {(3, 3): "ANIMAL", (2, 3): "ROCK"})
+    action = m.on_move((3, 0), (3, 1))
+    assert action[0] == "investigate"
+    assert len(m.queue) == 1
+
+
+def test_arrival_at_animal_clears_it():
+    grid = make_empty_grid()
+    grid[2][3] = TREE
+    m = Mission(grid, {(3, 3): "ANIMAL"})
+    m.on_move((3, 0), (3, 1))
+    action = m.on_arrival((3, 3))
+    assert action == ("cleared", (3, 3), "ANIMAL")
+    assert (3, 3) in m.investigated
+    assert m.current_poi is None
+
+
+def test_arrival_at_person_finds_them():
+    grid = make_empty_grid()
+    grid[2][3] = TREE
+    m = Mission(grid, {(3, 3): "PERSON"})
+    m.on_move((3, 0), (3, 1))
+    assert m.on_arrival((3, 3)) == ("found", (3, 3))
+    assert m.found == (3, 3)
+
+
+def test_start_next_after_clearing():
+    grid = make_empty_grid()
+    grid[2][3] = TREE
+    m = Mission(grid, {(3, 3): "ANIMAL", (2, 3): "ROCK"})
+    first = m.on_move((3, 0), (3, 1))[1]
+    m.on_arrival(first)
+    action = m.start_next()
+    assert action[0] == "investigate"
+    assert action[1] != first
+
+
+def test_poi_identified_on_the_way_is_cleared():
+    grid = make_empty_grid()
+    grid[1][3] = TREE
+    m = Mission(grid, {(3, 3): "ANIMAL"}, heading="S")
+    # From (3, 0) the tree at (3, 1) blocks part of the view
+    assert m.look((3, 0)) == ("investigate", (3, 3))
+    # After moving past the tree, the view is clear
+    action = m.on_move((3, 0), (3, 1))
+    assert action == ("cleared", (3, 3), "ANIMAL")
+    assert m.current_poi is None
+
+
+def test_investigated_poi_is_not_queued_again():
+    grid = make_empty_grid()
+    grid[2][3] = TREE
+    m = Mission(grid, {(3, 3): "ANIMAL"})
+    m.on_move((3, 0), (3, 1))
+    m.on_arrival((3, 3))
+    # Seen again as UNKNOWN from the same spot later
+    assert m.on_move((3, 0), (3, 1)) is None
+    assert m.queue == []
+
+
+# --- Operator commands ---
+
+def test_operator_target_pauses_investigation():
+    grid = make_empty_grid()
+    grid[2][3] = TREE
+    m = Mission(grid, {(3, 3): "ROCK"})
+    m.operator_go((6, 6))
+    assert m.on_move((3, 0), (3, 1)) is None      # queued, not started
+    assert m.queue == [(3, 3)]
+    assert m.on_arrival((6, 6)) == ("investigate", (3, 3))
+
+
+def test_operator_go_puts_current_poi_back_in_queue():
+    grid = make_empty_grid()
+    grid[2][3] = TREE
+    m = Mission(grid, {(3, 3): "ROCK"})
+    m.on_move((3, 0), (3, 1))
+    assert m.current_poi == (3, 3)
+    m.operator_go((0, 6))
+    assert m.current_poi is None
+    assert m.queue[0] == (3, 3)
+
+
+def test_operator_failed_resumes_queue():
+    grid = make_empty_grid()
+    grid[2][3] = TREE
+    m = Mission(grid, {(3, 3): "ROCK"})
+    m.operator_go((6, 6))
+    m.on_move((3, 0), (3, 1))
+    assert m.operator_failed() == ("investigate", (3, 3))
+
+
+def test_unreachable_poi_is_skipped():
+    grid = make_empty_grid()
+    grid[2][3] = TREE
+    m = Mission(grid, {(3, 3): "ROCK", (2, 3): "ANIMAL"})
+    first = m.on_move((3, 0), (3, 1))[1]
+    action = m.poi_unreachable()
+    assert first in m.investigated
+    assert action[0] == "investigate"
+    assert action[1] != first
+
+
+# --- Status text ---
+
+def test_status_text():
+    grid = make_empty_grid()
+    grid[2][3] = TREE
+    m = Mission(grid, {(3, 3): "PERSON"})
+    assert "Searching" in m.status()
+    m.on_move((3, 0), (3, 1))
+    assert m.status() == "Investigating (3, 3)"
+    m.on_arrival((3, 3))
+    assert m.status() == "Person found at (3, 3)!"
