@@ -15,7 +15,7 @@ class OptimisticGrid:
         self.grid = known_map.grid  # for visualizer compatibility
 
     def get_neighbors(self, x, y):
-        directions = [(0, 1), (1, 0), (0, -1), (-1, 0)]
+        directions = [(0, 1), (1, 0), (0, -1), (-1, 0), (-1, 0),(1,1),(-1,1),(1,-1),(-1,-1)]
         result = []
         for dx, dy in directions:
             nx, ny = x+dx, y+dy

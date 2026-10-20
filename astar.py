@@ -44,8 +44,10 @@ def astar(grid, start: tuple, goal: tuple) -> tuple:
             path.append(start)
             path.reverse()
             return path, explored
-
+        # print(current)
+        # print(grid.get_neighbors(*current))
         for neighbor in grid.get_neighbors(*current):
+            
             tentative_g = g_score[current] + 1
             if tentative_g < g_score.get(neighbor, float("inf")):
                 came_from[neighbor] = current

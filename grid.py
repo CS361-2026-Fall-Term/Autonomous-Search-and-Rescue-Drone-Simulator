@@ -37,6 +37,7 @@ class Grid:
         return 0 <= x < self.width and 0 <= y < self.height and self.grid[y][x] == 0
 
     def get_neighbors(self, x: int, y: int) -> list:
+        # print('I have been called!')
         """Return free 4-connected neighbors of (x, y)."""
-        directions = [(0, 1), (1, 0), (0, -1), (-1, 0)]
+        directions = [(0, 1), (1, 0), (0, -1), (-1, 0),(1,1),(-1,1),(1,-1),(-1,-1)]
         return [(x+dx, y+dy) for dx, dy in directions if self.is_free(x+dx, y+dy)]
