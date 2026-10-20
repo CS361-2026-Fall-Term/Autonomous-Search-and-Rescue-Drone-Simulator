@@ -1,0 +1,170 @@
+"""
+Search mission logic: decides what the drone does after each move.
+
+There is no pygame in this file, so all of it can be tested with pytest.
+The game (gui_stuff.py) calls these methods and carries out the actions.
+
+Actions returned by the methods:
+    ("found", pos)            person identified at pos; stop the search
+    ("investigate", pos)      fly to pos for a close look
+    ("cleared", pos, type)    pos was checked and is not the person
+    None                      nothing to do
+"""
+
+from target_identifier import (
+    scan,
+    get_pois,
+    find_person,
+    heading_from_move,
+    inspect,
+    get_fov_cells,
+    get_grid_size,
+)
+
+
+class Mission:
+    def __init__(self, grid, objects: dict, heading: str = "S"):
+        """
+        Args:
+            grid: Rows of tile codes or Tile objects, indexed grid[y][x].
+            objects: Dict mapping (x, y) to object type (the ground truth).
+            heading: Starting heading of the drone.
+        """
+        self.grid = grid
+        self.objects = objects
+        self.heading = heading
+
+        self.found = None            # (x, y) of the person once identified
+        self.queue = []              # POIs waiting to be investigated
+        self.current_poi = None      # POI the drone is flying to
+        self.investigated = set()    # POIs already checked or unreachable
+        self.operator_target = None  # tile the operator sent the drone to
+
+        self.known = {}              # (x, y) -> best reported type so far
+        self.last_fov = []           # cells in the most recent scan
+        self.last_detections = []
+
+    # --- Called by the game ---
+
+    def look(self, pos: tuple):
+        """Scan from pos with the current heading. Use at mission start."""
+        if self.found is not None:
+            return None
+
+        self.last_fov = get_fov_cells(pos, self.heading, get_grid_size(self.grid))
+        detections = scan(self.grid, self.objects, pos, self.heading)
+        self.last_detections = detections
+        self._record(detections)
+
+        person = find_person(detections)
+        if person is not None:
+            return self._mark_found(person)
+
+        for poi in get_pois(detections):
+            self._queue_poi(poi)
+
+        # The POI we were flying to was identified on the way.
+        if self.current_poi is not None and self.current_poi in self.investigated:
+            poi = self.current_poi
+            self.current_poi = None
+            return ("cleared", poi, self.known.get(poi))
+
+        if self.current_poi is None and self.operator_target is None:
+            return self.start_next()
+
+        return None
+
+    def on_move(self, prev: tuple, cur: tuple):
+        """Call each time the drone moves to a new tile."""
+        if self.found is not None:
+            return None
+        self.heading = heading_from_move(prev, cur, self.heading)
+        return self.look(cur)
+
+    def on_arrival(self, pos: tuple):
+        """Call when the drone reaches the end of its path."""
+        if self.found is not None:
+            return None
+
+        if self.operator_target is not None and pos == self.operator_target:
+            self.operator_target = None
+            return self.start_next()
+
+        if self.current_poi is not None and pos == self.current_poi:
+            poi = self.current_poi
+            self.current_poi = None
+            self.investigated.add(poi)
+
+            reported = inspect(self.grid, self.objects, pos, poi)
+            if reported is not None:
+                self.known[poi] = reported
+
+            if reported == "PERSON":
+                return self._mark_found(poi)
+            return ("cleared", poi, reported)
+
+        return None
+
+    def operator_go(self, tile: tuple):
+        """Operator sent the drone somewhere. Pause any investigation."""
+        if self.current_poi is not None:
+            self.queue.insert(0, self.current_poi)
+            self.current_poi = None
+        self.operator_target = tile
+
+    def operator_failed(self):
+        """The operator's tile could not be reached."""
+        self.operator_target = None
+        return self.start_next()
+
+    def poi_unreachable(self):
+        """The current POI could not be reached. Skip it and try the next."""
+        if self.current_poi is not None:
+            self.investigated.add(self.current_poi)
+            self.current_poi = None
+        return self.start_next()
+
+    def start_next(self):
+        """Start investigating the next queued POI, if any."""
+        while self.queue:
+            poi = self.queue.pop(0)
+            if poi not in self.investigated:
+                self.current_poi = poi
+                return ("investigate", poi)
+        return None
+
+    def status(self) -> str:
+        """Short text for the screen."""
+        if self.found is not None:
+            return f"Person found at {self.found}!"
+        if self.current_poi is not None:
+            return f"Investigating {self.current_poi}"
+        if self.operator_target is not None:
+            return f"Flying to {self.operator_target}"
+        return "Searching - click a tile to send the drone"
+
+    # --- Internal helpers ---
+
+    def _record(self, detections: list):
+        for pos, reported_type, visibility in detections:
+            if reported_type == "UNKNOWN":
+                self.known.setdefault(pos, "UNKNOWN")
+            else:
+                self.known[pos] = reported_type
+                self.investigated.add(pos)
+                if pos in self.queue:
+                    self.queue.remove(pos)
+
+    def _queue_poi(self, poi: tuple):
+        if (poi not in self.investigated
+                and poi not in self.queue
+                and poi != self.current_poi):
+            self.queue.append(poi)
+
+    def _mark_found(self, pos: tuple):
+        self.found = pos
+        self.known[pos] = "PERSON"
+        self.queue = []
+        self.current_poi = None
+        self.operator_target = None
+        return ("found", pos)

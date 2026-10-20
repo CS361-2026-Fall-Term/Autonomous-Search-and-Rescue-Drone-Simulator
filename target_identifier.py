@@ -75,6 +75,19 @@ def heading_from_move(prev: tuple, cur: tuple, last_heading: str) -> str:
     return options[0]
 
 
+def heading_toward(drone_pos: tuple, target: tuple) -> str:
+    """
+    Return the N/E/S/W heading that best faces the target.
+    Uses the larger of the two distances; ties go to N/S.
+    """
+    dx = target[0] - drone_pos[0]
+    dy = target[1] - drone_pos[1]
+
+    if abs(dy) >= abs(dx):
+        return "S" if dy > 0 else "N"
+    return "E" if dx > 0 else "W"
+
+
 def get_fov_cells(drone_pos: tuple, heading: str, grid_size: tuple,
                   depth: int = 5, half_width: int = 2) -> list:
     """
@@ -222,6 +235,27 @@ def scan(grid, objects: dict, drone_pos: tuple, heading: str,
             detections.append((cell, reported_type, visibility))
 
     return detections
+
+
+def inspect(grid, objects: dict, drone_pos: tuple, target: tuple):
+    """
+    Take a close look at one target cell, ignoring the cone.
+
+    Used after the drone flies to a POI. If the drone is hovering over
+    the target, it is always identified. Otherwise the drone faces the
+    target and the normal visibility rules apply.
+
+    Returns the true type, 'UNKNOWN', or None (nothing there / not visible).
+    """
+    if target not in objects:
+        return None
+
+    if drone_pos == target:
+        return classify(objects[target], 100)
+
+    heading = heading_toward(drone_pos, target)
+    visibility = get_visibility(grid, drone_pos, target, heading)
+    return classify(objects[target], visibility)
 
 
 def get_pois(detections: list) -> list:
