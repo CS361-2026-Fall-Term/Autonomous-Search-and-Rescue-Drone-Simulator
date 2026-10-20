@@ -1,14 +1,16 @@
 """
 Target identification: drone FOV, visibility, and object classification.
 
-Grid format matches the environment code (TILE_M):
+Grid format matches the environment code (gui_stuff.py):
   - grid is a list of rows (or a numpy array), indexed grid[y][x]
   - each cell holds a tile code (int) or a Tile object with .icon_num
 Positions are (x, y): x = column, y = row.
 """
 
-# Tile codes (same numbers as TILE_M in the environment code)
-EMPTY = 0
+import random
+
+# Tile codes (same numbers as the environment code)
+EMPTY = 0               # -1 is also drawn as empty in the random map
 TREE = 1
 MOUNTAIN = 2
 BIG_MOUNTAIN = 3        # top-left tile of a 2x2 mountain
@@ -28,12 +30,49 @@ DIRECTIONS = {
     "W": (-1, 0),
 }
 
+DEFAULT_OBJECT_COUNTS = {"PERSON": 1, "ANIMAL": 3, "ROCK": 3}
+
 
 def get_cell(grid, pos: tuple) -> int:
     """Return the tile code at (x, y). Works with ints or Tile objects."""
     x, y = pos
     cell = grid[y][x]
     return getattr(cell, "icon_num", cell)
+
+
+def get_grid_size(grid) -> tuple:
+    """Return (width, height) of a grid stored as rows."""
+    height = len(grid)
+    width = len(grid[0]) if height > 0 else 0
+    return width, height
+
+
+def heading_from_move(prev: tuple, cur: tuple, last_heading: str) -> str:
+    """
+    Return the drone's heading after moving from prev to cur.
+
+    The drone can move diagonally, but the FOV cone only faces N/E/S/W.
+    For a diagonal move, keep the last heading if it matches one part
+    of the move; otherwise pick the vertical direction.
+    If the drone did not move, keep the last heading.
+    """
+    dx, dy = cur[0] - prev[0], cur[1] - prev[1]
+
+    options = []
+    if dy < 0:
+        options.append("N")
+    if dy > 0:
+        options.append("S")
+    if dx > 0:
+        options.append("E")
+    if dx < 0:
+        options.append("W")
+
+    if not options:
+        return last_heading
+    if last_heading in options:
+        return last_heading
+    return options[0]
 
 
 def get_fov_cells(drone_pos: tuple, heading: str, grid_size: tuple,
@@ -158,7 +197,7 @@ def scan(grid, objects: dict, drone_pos: tuple, heading: str,
     Scan cells in the drone's FOV.
 
     Args:
-        grid: Rows of tile codes (like TILE_M), indexed grid[y][x].
+        grid: Rows of tile codes or Tile objects, indexed grid[y][x].
         objects: Dict mapping (x, y) to object type, e.g. {(3, 4): "PERSON"}.
         drone_pos: (x, y) of the drone.
         heading: "N", "E", "S", or "W".
@@ -167,10 +206,7 @@ def scan(grid, objects: dict, drone_pos: tuple, heading: str,
         List of (position, reported_type, visibility).
         Objects below the detection threshold are left out.
     """
-    height = len(grid)
-    width = len(grid[0]) if height > 0 else 0
-
-    fov_cells = get_fov_cells(drone_pos, heading, (width, height),
+    fov_cells = get_fov_cells(drone_pos, heading, get_grid_size(grid),
                               depth, half_width)
 
     detections = []
@@ -192,3 +228,54 @@ def get_pois(detections: list) -> list:
     """Return positions (x, y) worth investigating (seen but not identified)."""
     return [pos for pos, reported_type, visibility in detections
             if reported_type == "UNKNOWN"]
+
+
+def find_person(detections: list):
+    """Return the (x, y) of an identified person, or None."""
+    for pos, reported_type, visibility in detections:
+        if reported_type == "PERSON":
+            return pos
+    return None
+
+
+def place_objects(grid, counts: dict = None, exclude=(), seed=None) -> dict:
+    """
+    Randomly place objects on tiles that are not mountains.
+
+    Args:
+        grid: Rows of tile codes or Tile objects, indexed grid[y][x].
+        counts: How many of each type, e.g. {"PERSON": 1, "ANIMAL": 3}.
+        exclude: Positions (x, y) to keep free, e.g. the drone's start.
+        seed: Optional seed so the same layout can be reproduced.
+
+    Returns:
+        Dict mapping (x, y) to object type.
+    """
+    if counts is None:
+        counts = DEFAULT_OBJECT_COUNTS
+
+    rng = random.Random(seed)
+    width, height = get_grid_size(grid)
+    exclude = set(exclude)
+
+    free_cells = [
+        (x, y)
+        for y in range(height)
+        for x in range(width)
+        if get_cell(grid, (x, y)) not in BLOCKING_TILES and (x, y) not in exclude
+    ]
+
+    total = sum(counts.values())
+    if total > len(free_cells):
+        raise ValueError("Not enough free tiles to place all objects")
+
+    chosen = rng.sample(free_cells, total)
+
+    objects = {}
+    i = 0
+    for obj_type, count in counts.items():
+        for _ in range(count):
+            objects[chosen[i]] = obj_type
+            i += 1
+
+    return objects
