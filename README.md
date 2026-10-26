@@ -11,6 +11,37 @@ Search and Rescue drone operator, Product Owner, Software Licensing team of Sear
 
 # Nonfunctional Requirements
 
+NFR-01  Performance
+The simulation shall initialize within 5 seconds under the agreed testing environment.
+
+NFR-02  Response Time
+The system shall process operator commands within 1 second during normal operation.
+
+NFR-03  Reliability
+The system shall complete at least 95% of predefined test missions without an unexpected software failure.
+
+NFR-04  Accuracy
+The target detection component shall correctly identify at least 90% of detectable targets across the agreed test scenarios.
+
+NFR-05  Usability
+A new operator shall be able to start a basic search mission within 3 minutes using the provided instructions.
+
+NFR-06 Maintainability
+The software shall separate navigation, obstacle detection, target detection, and user interaction into independently testable components.
+
+NFR-07 Compatibility
+The application shall run successfully in the team's documented development environment.
+
+NFR-08 Safety
+The simulated drone shall avoid collisions in at least 95% of the team's predefined obstacle-avoidance tests.
+
+NFR-09 Testability
+Each major functional component shall have documented test cases covering expected behavior and at least one failure condition.
+
+NFR-10 Documentation
+The GitHub repository shall contain setup instructions, execution instructions, dependencies, and a description of the main system components.
+
+
 
 ## Team Members
 - Jason Chen
