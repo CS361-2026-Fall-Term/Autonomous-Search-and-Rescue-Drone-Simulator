@@ -12,7 +12,9 @@ As a search-and-rescue drone operator, I need to have a drone that can autonomou
 Search and Rescue drone operator, Product Owner, Software Licensing team of Search and Rescue department, Leader responsible for training operators to use the software
 
 # User Scenario 
+As a search-and-rescue drone operator, I use the simulated drone software system to locate a missing person in a virtual environment that simulates a real-world search area. My primary goal is to find the missing person as efficiently and safely as possible while maintaining control over the drone’s flight parameters. I interact with the system through a user interface that accepts varied operator inputs, such as target locations and points of interest. Based on these inputs, the system initializes the simulation and prepares the drone to begin its autonomous search.
 
+Once the simulation starts, I monitor the drone as it navigates the environment and searches for the missing person without requiring constant manual control. Throughout the mission, the system tracks and displays the drone’s current speed and altitude, allowing me to verify that it is operating within the desired flight parameters. If I need to change the target area or adjust the drone’s speed or height, I provide new instructions through the interface, and the system responds by updating the drone’s behavior. When the simulated drone detects the missing person, the system alerts me and provides the relevant location information so I can assess the result. By the end of the simulation, I expect to have successfully located the missing person.
 
 # Functional Requirements
 FR-01
