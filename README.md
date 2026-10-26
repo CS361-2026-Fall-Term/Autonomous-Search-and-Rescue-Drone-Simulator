@@ -8,6 +8,43 @@ The main goal for our project is to create a system that accurately simulates a 
 Search and Rescue drone operator, Product Owner, Software Licensing team of Search and Rescue department, Leader responsible for training operators to use the software
 
 # Functional Requirements
+FR-01
+The system shall provide a simulated search and rescue environment that have a defined search area, obstacles, and a missing person target.
+
+FR-02
+The system  allows  drone operators to start, pause, resume, and stop the search mission.
+
+FR-03
+The system will autonomously navigate through the simulated search area without requiring continuous manual control.
+
+FR-04
+The system detects obstacles within the simulated environment and adjust its route according to it  to avoid collisions.
+
+FR-05
+The system shall identify a missing person target when the target satisfies the simulation's detection conditions and requirements.
+
+FR-06
+The system also allows the operator to provide search parameters, including the starting location and search area.
+
+FR-07
+The system shall display the drone's current position and search progress during a mission.
+
+FR-08
+The system shall notify the operator when a missing-person target is detected and report its location.
+
+FR-09
+The system shall calculate a navigation path to cover the designated search area.
+
+FR-10
+The system shall record mission results, including areas searched, targets detected, and mission completion status.
+
+FR-11
+The system shall allow the operator to restart a simulation or begin a new search mission.
+
+FR-12
+The system shall terminate the mission when the search is completed or the operator issues a stop command
+
+
 
 # Nonfunctional Requirements
 
