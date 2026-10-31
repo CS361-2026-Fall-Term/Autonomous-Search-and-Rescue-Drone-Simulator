@@ -1,6 +1,9 @@
 import numpy as np
 import random
 
+# 8-connected moves: 4 straight, then 4 diagonal.
+DIRECTIONS = [(0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (-1, 1), (1, -1), (-1, -1)]
+
 
 class Grid:
     """
@@ -37,7 +40,5 @@ class Grid:
         return 0 <= x < self.width and 0 <= y < self.height and self.grid[y][x] == 0
 
     def get_neighbors(self, x: int, y: int) -> list:
-        # print('I have been called!')
-        """Return free 4-connected neighbors of (x, y)."""
-        directions = [(0, 1), (1, 0), (0, -1), (-1, 0),(1,1),(-1,1),(1,-1),(-1,-1)]
-        return [(x+dx, y+dy) for dx, dy in directions if self.is_free(x+dx, y+dy)]
+        """Return free 8-connected neighbors of (x, y)."""
+        return [(x+dx, y+dy) for dx, dy in DIRECTIONS if self.is_free(x+dx, y+dy)]

@@ -2,7 +2,7 @@
 Search mission logic: decides what the drone does after each move.
 
 There is no pygame in this file, so all of it can be tested with pytest.
-The game (gui_stuff.py) calls these methods and carries out the actions.
+The simulation (simulation.py) calls these methods and carries out the actions.
 
 Actions returned by the methods:
     ("found", pos)            person identified at pos; stop the search

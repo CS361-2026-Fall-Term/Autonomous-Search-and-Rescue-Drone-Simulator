@@ -1,8 +1,13 @@
-from grid import Grid
+from grid import Grid, DIRECTIONS
 from sensor import LidarSensor
 from astar import astar
 from frontier import nearest_frontier, UNKNOWN
 import numpy as np
+
+# Rover states
+MOVING = 'moving'
+SUCCESS = 'success'
+STUCK = 'stuck'
 
 
 class OptimisticGrid:
@@ -15,9 +20,8 @@ class OptimisticGrid:
         self.grid = known_map.grid  # for visualizer compatibility
 
     def get_neighbors(self, x, y):
-        directions = [(0, 1), (1, 0), (0, -1), (-1, 0), (-1, 0),(1,1),(-1,1),(1,-1),(-1,-1)]
         result = []
-        for dx, dy in directions:
+        for dx, dy in DIRECTIONS:
             nx, ny = x+dx, y+dy
             if 0 <= nx < self.width and 0 <= ny < self.height:
                 if self.km.grid[ny][nx] != 1:  # free or unknown = passable
@@ -31,14 +35,21 @@ class Rover:
     - Unknown cells assumed free (optimistic)
     - Replans only when obstacle found on current path
     - Falls back to frontier exploration if goal appears unreachable
+
+    Can be driven two ways:
+    - run(): plan and drive the whole route at once (headless / replay)
+    - update(dt): drive in real time, `speed` cells per second
     """
 
-    def __init__(self, grid: Grid, start: tuple, goal: tuple, sensor_radius: int = 4):
+    def __init__(self, grid: Grid, start: tuple, goal: tuple, sensor_radius: int = 4,
+                 speed: float = 3.0, max_steps: int = 5000):
         self.ground_truth = grid
         self.start = start
         self.goal = goal
         self.position = start
         self.sensor = LidarSensor(radius=sensor_radius)
+        self.speed = speed
+        self.max_steps = max_steps
 
         self.known_map = Grid(grid.width, grid.height, obstacle_ratio=0.0)
         self.known_map.grid = np.full((grid.height, grid.width), UNKNOWN, dtype=int)
@@ -50,7 +61,11 @@ class Rover:
         self.mode_history = []
         self.current_target = None
 
-    def _check_reachability(self):
+        self.state = SUCCESS if start == goal else MOVING
+        self._step_timer = 0.0
+
+    def is_goal_reachable(self) -> bool:
+        """Check against the ground truth whether the goal can be reached at all."""
         path, _ = astar(self.ground_truth, self.position, self.goal)
         return path is not None
 
@@ -88,6 +103,7 @@ class Rover:
         return None
 
     def step(self):
+        """Scan, replan if needed, and move one cell. Returns False if no move was made."""
         if self.position == self.goal:
             return False
 
@@ -120,10 +136,42 @@ class Rover:
         self.path = self.path[1:]
         return True
 
-    def run(self, max_steps=5000):
-        if not self._check_reachability():
+    def _advance(self):
+        """Take one step and update the rover's state."""
+        moved = self.step()
+        if self.position == self.goal:
+            self.state = SUCCESS
+        elif not moved or len(self.history) >= self.max_steps:
+            self.state = STUCK
+        return moved
+
+    def update(self, dt: float) -> list:
+        """
+        Drive the rover in real time.
+
+        Args:
+            dt: Seconds since the last update.
+
+        Returns:
+            The cells entered during this update, in order (usually zero or one).
+        """
+        entered = []
+        if self.state != MOVING:
+            return entered
+
+        self._step_timer += dt * self.speed
+        while self._step_timer >= 1 and self.state == MOVING:
+            self._step_timer -= 1
+            if self._advance():
+                entered.append(self.position)
+        return entered
+
+    def run(self, max_steps=None):
+        """Drive the whole route at once. Returns 'success', 'unreachable', or 'stuck'."""
+        if max_steps is not None:
+            self.max_steps = max_steps
+        if not self.is_goal_reachable():
             return 'unreachable'
-        for _ in range(max_steps):
-            if not self.step():
-                break
-        return 'success' if self.position == self.goal else 'stuck'
+        while self.state == MOVING:
+            self._advance()
+        return self.state
