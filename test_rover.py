@@ -1,0 +1,97 @@
+from astar import astar
+from grid import Grid
+from rover import Rover, OptimisticGrid, MOVING, SUCCESS
+
+
+def make_grid(width=6, height=6, walls=()):
+    grid = Grid(width, height, obstacle_ratio=0.0)
+    for x, y in walls:
+        grid.grid[y][x] = 1
+    return grid
+
+
+# --- A* ---
+
+def test_astar_takes_diagonals():
+    path, _ = astar(make_grid(), (0, 0), (3, 3))
+    assert path == [(0, 0), (1, 1), (2, 2), (3, 3)]
+
+
+def test_astar_path_is_shortest_with_diagonals():
+    # Chebyshev distance from (0, 0) to (5, 2) is 5, so the path has 6 cells.
+    path, _ = astar(make_grid(), (0, 0), (5, 2))
+    assert len(path) == 6
+
+
+def test_astar_unreachable_returns_none():
+    walls = [(2, y) for y in range(6)]
+    path, _ = astar(make_grid(walls=walls), (0, 0), (5, 5))
+    assert path is None
+
+
+def test_optimistic_grid_has_no_duplicate_neighbors():
+    neighbors = OptimisticGrid(make_grid()).get_neighbors(2, 2)
+    assert len(neighbors) == len(set(neighbors)) == 8
+
+
+# --- Real-time update(dt) ---
+
+def test_update_waits_until_a_full_step_has_elapsed():
+    rover = Rover(make_grid(), (0, 0), (5, 0), speed=2.0)
+    assert rover.update(0.25) == []          # half a step
+    assert rover.position == (0, 0)
+    assert rover.update(0.25) == [(1, 0)]    # now a full step
+    assert rover.position == (1, 0)
+
+
+def test_large_dt_moves_several_cells():
+    rover = Rover(make_grid(), (0, 0), (5, 0), speed=2.0)
+    assert rover.update(1.5) == [(1, 0), (2, 0), (3, 0)]
+
+
+def test_movement_is_frame_rate_independent():
+    # Power-of-two frame times so the sums are exact.
+    fast = Rover(make_grid(), (0, 0), (5, 5), speed=3.0)
+    slow = Rover(make_grid(), (0, 0), (5, 5), speed=3.0)
+    for _ in range(64):
+        fast.update(1 / 64)
+    for _ in range(4):
+        slow.update(1 / 4)
+    assert fast.position == slow.position == (3, 3)
+
+
+def test_update_reaches_goal_and_stops():
+    rover = Rover(make_grid(), (0, 0), (2, 0), speed=1.0)
+    assert rover.state == MOVING
+    assert rover.update(10.0) == [(1, 0), (2, 0)]
+    assert rover.state == SUCCESS
+    assert rover.update(1.0) == []
+
+
+def test_update_routes_around_walls():
+    walls = [(2, y) for y in range(5)]       # gap at (2, 5)
+    rover = Rover(make_grid(walls=walls), (0, 0), (4, 0), speed=1.0)
+    visited = rover.update(100.0)
+    assert rover.state == SUCCESS
+    assert not set(visited) & set(walls)
+
+
+def test_start_on_goal_is_already_done():
+    rover = Rover(make_grid(), (1, 1), (1, 1))
+    assert rover.state == SUCCESS
+    assert rover.update(1.0) == []
+
+
+# --- run() ---
+
+def test_run_success():
+    rover = Rover(make_grid(), (0, 0), (5, 5))
+    assert rover.run() == 'success'
+    assert rover.position == (5, 5)
+
+
+def test_run_unreachable():
+    walls = [(2, y) for y in range(6)]
+    rover = Rover(make_grid(walls=walls), (0, 0), (5, 5))
+    assert not rover.is_goal_reachable()
+    assert rover.run() == 'unreachable'
