@@ -1,16 +1,16 @@
 """
 Target identification: drone FOV, visibility, and object classification.
 
-Grid format matches the environment code (gui_stuff.py):
+Grid format matches the terrain map (world.py):
   - grid is a list of rows (or a numpy array), indexed grid[y][x]
-  - each cell holds a tile code (int) or a Tile object with .icon_num
+  - each cell holds a tile code (int), or any object with an .icon_num tile code
 Positions are (x, y): x = column, y = row.
 """
 
 import random
 
-# Tile codes (same numbers as the environment code)
-EMPTY = 0               # -1 is also drawn as empty in the random map
+# Tile codes (used by world.py and renderer.py)
+EMPTY = 0               # any code not listed here also counts as empty
 TREE = 1
 MOUNTAIN = 2
 BIG_MOUNTAIN = 3        # top-left tile of a 2x2 mountain

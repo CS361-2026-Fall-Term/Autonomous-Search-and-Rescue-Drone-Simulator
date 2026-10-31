@@ -17,7 +17,7 @@ from target_identifier import (
 
 
 class FakeTile:
-    """Stand-in for the Tile class in gui_stuff.py."""
+    """Any object with an icon_num tile code."""
     def __init__(self, icon_num):
         self.icon_num = icon_num
 
@@ -206,7 +206,7 @@ def test_scan_ignores_objects_below_detection_threshold():
 
 
 def test_scan_on_environment_map():
-    # Same layout as TILE_M in the environment code (10 wide, 8 tall)
+    # Hand-made map with big mountains (10 wide, 8 tall)
     tile_m = [[0,1,1,1,1,2,3,4,1,1],
               [0,0,1,1,0,2,4,4,1,1],
               [0,0,0,1,2,3,4,2,1,1],
@@ -280,15 +280,15 @@ def test_scan_works_after_diagonal_move():
 
 # --- Environment compatibility ---
 
-def test_negative_one_tile_counts_as_clear():
-    # The random map in gui_stuff.py uses -1 as an empty tile
+def test_unlisted_tile_code_counts_as_clear():
+    # Codes that aren't trees or mountains don't block the view
     grid = make_empty_grid()
     grid[1][2] = -1
     assert get_visibility(grid, (2, 0), (2, 3), "S") == 100
 
 
 def test_scan_on_tile_objects():
-    # Same shape as game.tile_map.tiles in gui_stuff.py
+    # Same size as the game map (20 wide, 16 tall)
     grid = [[FakeTile(EMPTY) for _ in range(20)] for _ in range(16)]
     grid[1][2] = FakeTile(TREE)
     objects = {(2, 2): "PERSON", (3, 3): "ROCK"}
