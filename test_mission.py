@@ -1,4 +1,4 @@
-from target_identifier import EMPTY, TREE
+from target_identifier import EMPTY, TREE, MOUNTAIN
 from mission import Mission
 
 
@@ -170,3 +170,23 @@ def test_status_text():
     assert m.status() == "Investigating (3, 3)"
     m.on_arrival((3, 3))
     assert m.status() == "Person found at (3, 3)!"
+
+# --- Search coverage ---
+
+def test_tiles_hidden_behind_mountain_are_not_searched():
+    grid = make_empty_grid()
+    grid[1][3] = MOUNTAIN               # directly in front of the drone
+    m = Mission(grid, {}, heading="S")
+    m.look((3, 0))
+    assert (3, 1) in m.searched         # the mountain itself is visible
+    assert (3, 2) not in m.searched     # hidden behind it
+
+
+def test_tiles_behind_three_trees_are_not_searched():
+    grid = make_empty_grid()
+    for y in (1, 2, 3):
+        grid[y][3] = TREE
+    m = Mission(grid, {}, heading="S")
+    m.look((3, 0))
+    assert (3, 3) in m.searched         # visibility 25: still detectable
+    assert (3, 4) not in m.searched     # visibility 12: too hidden
