@@ -14,7 +14,7 @@ from target_identifier import EMPTY, TREE, MOUNTAIN, BLOCKING_TILES
 
 # Relative odds of each terrain type when generating a random map.
 TERRAIN_WEIGHTS = {EMPTY: 2, TREE: 1, MOUNTAIN: 1}
-ELEVATION_RANGE = (-30, 60)   # small per-tile height jitter, in pixels
+ELEVATION_RANGE = (-30, 50)   # small per-tile height jitter, in pixels
 CONTOUR_ELEVATIONS = {0, 20, 40, 60}
 
 
@@ -52,12 +52,12 @@ class TerrainMap:
                         -distance_sq / (2 * radius ** 2)
                     )
 
-                    elevation[y][x] += contribution
-
+                    elevation[y][x] += round(contribution,4)
+        # print(elevation)
         # Add small-scale variation
-        for y in range(self.height):
-            for x in range(self.width):
-                elevation[y][x] += self.rng.uniform(-2, 2)
+        # for y in range(self.height):
+        #     for x in range(self.width):
+        #         elevation[y][x] += self.rng.uniform(-2, 2)
 
         # Normalize to desired elevation range
         min_elev = min(map(min, elevation))
