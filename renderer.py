@@ -42,6 +42,7 @@ class Renderer:
         self.tile_h = int((screen.get_height()*0.9) / ((map_height + 1) * 0.5))
         self.row_h = self.tile_h / 2
         self.buffer = screen.get_height()*0.05
+        self.terrain = None   # set in draw(), used to map clicks onto raised tiles
 
         # Hovered tiles rise up, then sink back when the mouse leaves.
         self.hover_max = self.tile_w / 5      # pixels
@@ -62,18 +63,30 @@ class Renderer:
 
     # --- Coordinates ---
 
+    def tile_top(self, pos: tuple, terrain) -> float:
+        """Screen y of a tile's top edge. Every layer uses this so they line up."""
+        x, y = pos
+        return y * self.row_h - terrain.elevation[y][x] - self.lift[y][x] + self.buffer
+
     def screen_to_tile(self, screen_pos: tuple):
         """Return the (x, y) tile under a screen position, or None if off the map."""
         x = int(screen_pos[0] // self.tile_w)
-        y = int((screen_pos[1]-self.buffer) // self.row_h)
-        if 0 <= x < self.map_width and 0 <= y < self.map_height:
-            return (x, y)
+        if not 0 <= x < self.map_width:
+            return None
+        if self.terrain is None:
+            y = int((screen_pos[1] - self.buffer) // self.row_h)
+            return (x, y) if 0 <= y < self.map_height else None
+        # Rows lower on screen are drawn on top, so check from the bottom up.
+        for y in range(self.map_height - 1, -1, -1):
+            top = self.tile_top((x, y), self.terrain)
+            if top <= screen_pos[1] < top + self.row_h:
+                return (x, y)
         return None
 
-    def tile_center(self, pos: tuple) -> tuple:
-        """Screen position for the middle of a tile."""
-        x, y = pos
-        return (int((x + 0.5) * self.tile_w), int((y + 0.5) * self.row_h)+self.buffer)
+    def tile_center(self, pos: tuple, terrain) -> tuple:
+        """Screen position for the middle of a tile's top face."""
+        x, _ = pos
+        return (int((x + 0.5) * self.tile_w), int(self.tile_top(pos, terrain) + self.row_h / 2))
 
     # --- Animation ---
 
@@ -91,11 +104,12 @@ class Renderer:
     # --- Drawing ---
 
     def draw(self, sim):
+        self.terrain = sim.terrain
         self.screen.blit(self.background, (0, 0))
         self._draw_terrain(sim.terrain)
-        self._draw_fov(sim.mission.last_fov)
-        self._draw_objects(sim.mission)
-        self._draw_drone(sim.drone)
+        self._draw_fov(sim.mission.last_fov, sim.terrain)
+        self._draw_objects(sim.mission, sim.terrain)
+        self._draw_drone(sim.drone, sim.terrain)
         self._draw_status(sim.status())
 
     def _get_elevation_color(self, elevation, lower_bound, upper_bound,sharpness):
@@ -171,7 +185,7 @@ class Renderer:
             for x in range(terrain.width):
                 code = terrain.terrain[y][x]
                 left = x * self.tile_w
-                top = (y * self.row_h - terrain.elevation[y][x] - self.lift[y][x])+self.buffer
+                top = self.tile_top((x, y), terrain)
 
                 if code == TREE:
                     self.screen.blit(self._height_overlaw(self.tree, terrain.elevation[y][x]), (left, top))
@@ -188,12 +202,12 @@ class Renderer:
                     pygame.draw.line(self.screen, CONTOUR_COLOR,
                                      (left, mid), (left + self.tile_w, mid), 2)
 
-    def _draw_fov(self, cells):
+    def _draw_fov(self, cells, terrain):
         """Shade the tiles in the drone's current view cone."""
         for (x, y) in cells:
-            self.screen.blit(self.fov_tile, (x * self.tile_w, y * self.row_h))
+            self.screen.blit(self.fov_tile, (x * self.tile_w, self.tile_top((x, y), terrain)))
 
-    def _draw_objects(self, mission):
+    def _draw_objects(self, mission, terrain):
         """
         Draw objects by what the drone knows about them:
           not seen yet  -> faint outline (only if SHOW_HIDDEN_OBJECTS)
@@ -201,7 +215,7 @@ class Renderer:
           identified    -> its own color
         """
         for pos, obj_type in mission.objects.items():
-            center = self.tile_center(pos)
+            center = self.tile_center(pos, terrain)
             known = mission.known.get(pos)
 
             if known is None:
@@ -213,11 +227,11 @@ class Renderer:
                 pygame.draw.circle(self.screen, OBJECT_COLORS[known], center, 7)
 
         if mission.found is not None:
-            pygame.draw.circle(self.screen, FOUND_COLOR, self.tile_center(mission.found), 12, 2)
+            pygame.draw.circle(self.screen, FOUND_COLOR, self.tile_center(mission.found, terrain), 12, 2)
 
-    def _draw_drone(self, drone):
-        x, y = drone.pos
-        self.screen.blit(self.drone, ((x + 0.25) * self.tile_w, y * self.row_h))
+    def _draw_drone(self, drone, terrain):
+        x, _ = drone.pos
+        self.screen.blit(self.drone, ((x + 0.25) * self.tile_w, self.tile_top(drone.pos, terrain)))
 
     def _draw_status(self, text: str):
         label = self.font.render(text, True, TEXT_COLOR)
