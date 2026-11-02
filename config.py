@@ -11,6 +11,6 @@ MAX_FRAME_DT = 0.25         # clamp long frames (e.g. window drag) so the drone 
 
 # --- Window ---
 SCREEN_WIDTH = 800
-SCREEN_HEIGHT = 600
+SCREEN_HEIGHT = 800
 FPS = 60
 WINDOW_TITLE = "Bear Grylls Bot"

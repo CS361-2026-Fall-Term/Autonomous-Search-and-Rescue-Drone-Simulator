@@ -6,7 +6,7 @@ rows overlap and the tile images look like raised blocks.
 """
 
 import os
-
+import math
 import pygame
 
 from target_identifier import TREE, MOUNTAIN, BIG_MOUNTAIN, BIG_MOUNTAIN_PART
@@ -20,7 +20,7 @@ OBJECT_COLORS = {
 }
 UNKNOWN_COLOR = (250, 220, 60)
 FOUND_COLOR = (255, 255, 255)
-TEXT_COLOR = (255, 255, 255)
+TEXT_COLOR = (0, 0, 0)
 FOV_COLOR = (80, 160, 255, 70)
 SHOW_HIDDEN_OBJECTS = True   # draw not-yet-seen objects faintly (for debugging/demo)
 
@@ -38,8 +38,9 @@ class Renderer:
         self.map_height = map_height
 
         self.tile_w = screen.get_width() // map_width
-        self.tile_h = int(screen.get_height() / ((map_height + 1) * 0.5))
+        self.tile_h = int((screen.get_height()*0.9) / ((map_height + 1) * 0.5))
         self.row_h = self.tile_h / 2
+        self.buffer = screen.get_height()*0.05
 
         # Hovered tiles rise up, then sink back when the mouse leaves.
         self.hover_max = self.tile_w / 5      # pixels
@@ -63,7 +64,7 @@ class Renderer:
     def screen_to_tile(self, screen_pos: tuple):
         """Return the (x, y) tile under a screen position, or None if off the map."""
         x = int(screen_pos[0] // self.tile_w)
-        y = int(screen_pos[1] // self.row_h)
+        y = int((screen_pos[1]-self.buffer) // self.row_h)
         if 0 <= x < self.map_width and 0 <= y < self.map_height:
             return (x, y)
         return None
@@ -71,7 +72,7 @@ class Renderer:
     def tile_center(self, pos: tuple) -> tuple:
         """Screen position for the middle of a tile."""
         x, y = pos
-        return (int((x + 0.5) * self.tile_w), int((y + 0.5) * self.row_h))
+        return (int((x + 0.5) * self.tile_w), int((y + 0.5) * self.row_h)+self.buffer)
 
     # --- Animation ---
 
@@ -96,23 +97,91 @@ class Renderer:
         self._draw_drone(sim.drone)
         self._draw_status(sim.status())
 
+    def _get_elevation_color(self, elevation, lower_bound, upper_bound,sharpness):
+        
+        if upper_bound == lower_bound:
+            return  pygame.Color(0, 255, 0)
+            
+        # 1. Normalize and clamp between 0.0 and 1.0
+        elevation = max(lower_bound, min(upper_bound, elevation))
+        pct = (elevation - lower_bound) / (upper_bound - lower_bound)
+        
+        # 2. Make it Dramatic: Apply a contrast S-curve (Sigmoid-ish)
+        # This accelerates the transition away from the center, creating steeper color contrast
+        if pct < 0.5:
+            pct = 0.5 * math.pow(pct * 2, sharpness)
+        else:
+            pct = 1.0 - 0.5 * math.pow((1.0 - pct) * 2, sharpness)
+            
+        # 3. Map to 4 color segments: Blue -> Cyan -> Green -> Yellow -> Red
+        # Multiply by 4 because we have 4 transitions
+        scaled_pct = pct * 4.0
+        segment = int(scaled_pct)
+        f = scaled_pct - segment  # Fractional part within the segment
+        
+        if segment >= 4:  # Edge case cap at 1.0
+            return pygame.Color(255, 0, 0)
+            
+        if segment == 0:    # Blue to Cyan (0, 0, 255) -> (0, 255, 255)
+            r = 0
+            g = int(255 * f)
+            b = 255
+        elif segment == 1:  # Cyan to Green (0, 255, 255) -> (0, 255, 0)
+            r = 0
+            g = 255
+            b = int(255 * (1.0 - f))
+        elif segment == 2:  # Green to Yellow (0, 255, 0) -> (255, 255, 0)
+            r = int(255 * f)
+            g = 255
+            b = 0
+        else:               # Yellow to Red (255, 255, 0) -> (255, 0, 0)
+            r = 255
+            g = int(255 * (1.0 - f))
+            b = 0
+
+        return pygame.Color(r,g,b)
+
+
+    def _height_overlaw(self,image,elevation,sharpness=1.5):
+        tinted_image = image.copy()
+        # filter_color = pygame.Color(0, 0, 255,intensity)
+        # if elevation >= 40:
+        #     filter_color = pygame.Color(255,0,0,intensity)
+        # elif elevation >= 30:
+        #     filter_color = pygame.Color(255,145,0,intensity)
+        # elif elevation >= 10:
+        #     filter_color = pygame.Color(255,255,0,intensity)
+        # elif elevation >= -10:
+        #     filter_color = pygame.Color(0,255,0,intensity)
+        filter_color = self._get_elevation_color(elevation,-30,50,sharpness)
+    # 2. Create the color tint layer and set its alpha (transparency)
+        ratio = 0.3
+        filter_color[0] = int(filter_color[0] + (255 - filter_color[0]) * ratio)
+        filter_color[1] = int(filter_color[1] + (255 - filter_color[1]) * ratio)
+        filter_color[2] = int(filter_color[2] + (255 - filter_color[2]) * ratio)
+        
+        tinted_image.fill(filter_color, special_flags=pygame.BLEND_RGBA_MULT)
+    
+        
+        return tinted_image
+
     def _draw_terrain(self, terrain):
         for y in range(terrain.height):
             for x in range(terrain.width):
                 code = terrain.terrain[y][x]
                 left = x * self.tile_w
-                top = y * self.row_h - terrain.elevation[y][x] - self.lift[y][x]
+                top = (y * self.row_h - terrain.elevation[y][x] - self.lift[y][x])+self.buffer
 
                 if code == TREE:
-                    self.screen.blit(self.tree, (left, top))
+                    self.screen.blit(self._height_overlaw(self.tree, terrain.elevation[y][x]), (left, top))
                 elif code == MOUNTAIN:
-                    self.screen.blit(self.mountain, (left, top))
+                    self.screen.blit(self._height_overlaw(self.mountain, terrain.elevation[y][x]), (left, top))
                 elif code == BIG_MOUNTAIN:
                     self.screen.blit(self.big_mountain, (left, top - self.tile_h / 4))
                 elif code == BIG_MOUNTAIN_PART:
                     pass   # covered by the BIG_MOUNTAIN image
                 else:
-                    self.screen.blit(self.base, (left, top))
+                    self.screen.blit(self._height_overlaw(self.base, terrain.elevation[y][x]), (left, top))
 
     def _draw_fov(self, cells):
         """Shade the tiles in the drone's current view cone."""
