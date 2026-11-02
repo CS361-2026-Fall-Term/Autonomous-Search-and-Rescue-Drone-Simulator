@@ -22,6 +22,7 @@ UNKNOWN_COLOR = (250, 220, 60)
 FOUND_COLOR = (255, 255, 255)
 TEXT_COLOR = (0, 0, 0)
 FOV_COLOR = (80, 160, 255, 70)
+CONTOUR_COLOR = (40, 40, 40)
 SHOW_HIDDEN_OBJECTS = True   # draw not-yet-seen objects faintly (for debugging/demo)
 
 
@@ -182,6 +183,10 @@ class Renderer:
                     pass   # covered by the BIG_MOUNTAIN image
                 else:
                     self.screen.blit(self._height_overlaw(self.base, terrain.elevation[y][x]), (left, top))
+                if terrain.contours[y][x]:
+                    mid = top + self.row_h / 2
+                    pygame.draw.line(self.screen, CONTOUR_COLOR,
+                                     (left, mid), (left + self.tile_w, mid), 2)
 
     def _draw_fov(self, cells):
         """Shade the tiles in the drone's current view cone."""
