@@ -19,6 +19,8 @@ from target_identifier import (
     inspect,
     get_fov_cells,
     get_grid_size,
+    get_visibility,
+    DETECT_THRESHOLD,
 )
 
 
@@ -43,6 +45,7 @@ class Mission:
         self.known = {}              # (x, y) -> best reported type so far
         self.last_fov = []           # cells in the most recent scan
         self.last_detections = []
+        self.searched = set()        # tiles the drone has had in view
 
     # --- Called by the game ---
 
@@ -52,6 +55,12 @@ class Mission:
             return None
 
         self.last_fov = get_fov_cells(pos, self.heading, get_grid_size(self.grid))
+        # Only count tiles the drone could actually detect something on.
+        self.searched.update(
+            cell for cell in self.last_fov
+            if get_visibility(self.grid, pos, cell, self.heading) >= DETECT_THRESHOLD
+        )
+        self.searched.add(pos)
         detections = scan(self.grid, self.objects, pos, self.heading)
         self.last_detections = detections
         self._record(detections)
@@ -133,6 +142,15 @@ class Mission:
                 return ("investigate", poi)
         return None
 
+    def search_candidates(self, pos: tuple) -> list:
+        """Tiles the drone has not seen yet, nearest first. Used to explore when idle."""
+        height = len(self.grid)
+        width = len(self.grid[0])
+        tiles = [(x, y) for y in range(height) for x in range(width)
+                 if (x, y) not in self.searched and (x, y) != pos]
+        tiles.sort(key=lambda t: abs(t[0] - pos[0]) + abs(t[1] - pos[1]))
+        return tiles
+
     def status(self) -> str:
         """Short text for the screen."""
         if self.found is not None:
@@ -141,7 +159,7 @@ class Mission:
             return f"Investigating {self.current_poi}"
         if self.operator_target is not None:
             return f"Flying to {self.operator_target}"
-        return "Searching - click a tile to send the drone"
+        return "Searching autonomously - click a tile to redirect"
 
     # --- Internal helpers ---
 
