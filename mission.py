@@ -43,7 +43,6 @@ class Mission:
         self.known = {}              # (x, y) -> best reported type so far
         self.last_fov = []           # cells in the most recent scan
         self.last_detections = []
-        self.searched = set()        # tiles the drone has had in view
 
     # --- Called by the game ---
 
@@ -53,8 +52,6 @@ class Mission:
             return None
 
         self.last_fov = get_fov_cells(pos, self.heading, get_grid_size(self.grid))
-        self.searched.update(self.last_fov)
-        self.searched.add(pos)
         detections = scan(self.grid, self.objects, pos, self.heading)
         self.last_detections = detections
         self._record(detections)
@@ -135,15 +132,6 @@ class Mission:
                 self.current_poi = poi
                 return ("investigate", poi)
         return None
-
-    def search_candidates(self, pos: tuple) -> list:
-        """Tiles the drone has not seen yet, nearest first. Used to explore when idle."""
-        height = len(self.grid)
-        width = len(self.grid[0])
-        tiles = [(x, y) for y in range(height) for x in range(width)
-                 if (x, y) not in self.searched and (x, y) != pos]
-        tiles.sort(key=lambda t: abs(t[0] - pos[0]) + abs(t[1] - pos[1]))
-        return tiles
 
     def status(self) -> str:
         """Short text for the screen."""

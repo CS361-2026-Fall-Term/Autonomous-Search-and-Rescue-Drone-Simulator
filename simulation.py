@@ -58,7 +58,6 @@ class Simulation:
         """
         self.terrain.clear(self.drone.pos)   # drone never starts on a mountain
         self.drone.route = None
-        self.coverage_done = False
 
         self.grid = self.terrain.to_nav_grid()
         if objects is None:
@@ -93,11 +92,9 @@ class Simulation:
         """Advance the simulation by dt seconds."""
         route = self.drone.route
         if route is None:
-            self._explore()
             return
 
         for cell in route.update(dt):
-            self.log(f"Entered {cell}, nav cell = {self.grid.grid[cell[1]][cell[0]]}")
             prev, self.drone.pos = self.drone.pos, cell
             self._handle_action(self.mission.on_move(prev, cell))
             if self.drone.route is not route:   # the mission redirected or stopped the drone
@@ -131,23 +128,6 @@ class Simulation:
 
         self.drone.route = rover
         return True
-
-    def _explore(self):
-        """Idle drone: fly to the nearest tile it has not seen yet."""
-        m = self.mission
-        if (m.found is not None or self.coverage_done
-                or m.operator_target is not None or m.current_poi is not None):
-            return
-
-        for tile in m.search_candidates(self.drone.pos)[:10]:
-            if self._fly_to(tile):
-                self.log(f"Exploring toward {tile}, nav cell = {self.grid.grid[tile[1]][tile[0]]}")
-                return
-            m.searched.add(tile)   # unreachable, so don't try it again
-
-        if not m.search_candidates(self.drone.pos):
-            self.coverage_done = True
-            self.log("Search area fully covered.")
 
     def _route_failed(self):
         if self.mission.operator_target is not None:
