@@ -19,6 +19,8 @@ from target_identifier import (
     inspect,
     get_fov_cells,
     get_grid_size,
+    get_visibility,
+    DETECT_THRESHOLD,
 )
 
 
@@ -53,7 +55,11 @@ class Mission:
             return None
 
         self.last_fov = get_fov_cells(pos, self.heading, get_grid_size(self.grid))
-        self.searched.update(self.last_fov)
+        # Only count tiles the drone could actually detect something on.
+        self.searched.update(
+            cell for cell in self.last_fov
+            if get_visibility(self.grid, pos, cell, self.heading) >= DETECT_THRESHOLD
+        )
         self.searched.add(pos)
         detections = scan(self.grid, self.objects, pos, self.heading)
         self.last_detections = detections
@@ -153,7 +159,7 @@ class Mission:
             return f"Investigating {self.current_poi}"
         if self.operator_target is not None:
             return f"Flying to {self.operator_target}"
-        return "Searching - click a tile to send the drone"
+        return "Searching autonomously - click a tile to redirect"
 
     # --- Internal helpers ---
 
