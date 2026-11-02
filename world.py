@@ -7,13 +7,15 @@ straight to Mission and the target identification functions.
 """
 
 import random
+import math
 
 from grid import Grid
 from target_identifier import EMPTY, TREE, MOUNTAIN, BLOCKING_TILES
 
 # Relative odds of each terrain type when generating a random map.
 TERRAIN_WEIGHTS = {EMPTY: 2, TREE: 1, MOUNTAIN: 1}
-ELEVATION_RANGE = (-1, 3)   # small per-tile height jitter, in pixels
+ELEVATION_RANGE = (-30, 50)   # small per-tile height jitter, in pixels
+CONTOUR_ELEVATIONS = {0, 20, 40, 60}
 
 
 class TerrainMap:
@@ -25,14 +27,68 @@ class TerrainMap:
         self.elevation = []   # elevation[y][x] -> height offset used when drawing
         self.randomize()
 
+        
+
+    def generate_elevation(self):
+        elevation = [[0.0 for _ in range(self.width)]
+                    for _ in range(self.height)]
+
+
+        num_hills = max(2, (self.width * self.height) // 50)
+
+        for _ in range(num_hills):
+            cx = self.rng.uniform(0, self.width)
+            cy = self.rng.uniform(0, self.height)
+
+            
+            height = self.rng.uniform(-12, 15)
+            radius = self.rng.uniform(2, 5)
+
+            for y in range(self.height):
+                for x in range(self.width):
+                    distance_sq = (x - cx) ** 2 + (y - cy) ** 2
+
+                    contribution = height * math.exp(
+                        -distance_sq / (2 * radius ** 2)
+                    )
+
+                    elevation[y][x] += round(contribution,4)
+        # print(elevation)
+        # Add small-scale variation
+        # for y in range(self.height):
+        #     for x in range(self.width):
+        #         elevation[y][x] += self.rng.uniform(-2, 2)
+
+        # Normalize to desired elevation range
+        min_elev = min(map(min, elevation))
+        max_elev = max(map(max, elevation))
+
+        for y in range(self.height):
+            for x in range(self.width):
+                normalized = (elevation[y][x] - min_elev) / (
+                    max_elev - min_elev
+                )
+
+                elevation[y][x] = round(
+                    ELEVATION_RANGE[0] +
+                    normalized * (ELEVATION_RANGE[1] - ELEVATION_RANGE[0])
+                )
+
+        return elevation
+
     def randomize(self):
         """Fill the map with random terrain."""
         codes = list(TERRAIN_WEIGHTS)
         weights = list(TERRAIN_WEIGHTS.values())
+        self.elevation = self.generate_elevation()
         self.terrain = [self.rng.choices(codes, weights, k=self.width)
-                        for _ in range(self.height)]
-        self.elevation = [[self.rng.randint(*ELEVATION_RANGE) for _ in range(self.width)]
-                          for _ in range(self.height)]
+                                for _ in range(self.height)]
+        for y in range(self.height):
+            for x in range(self.width):
+                for elevation in CONTOUR_ELEVATIONS:
+                    if abs(self.elevation[y][x] - elevation) < 2:
+                        self.terrain[y][x] = 5
+
 
     def in_bounds(self, pos: tuple) -> bool:
         x, y = pos
