@@ -25,6 +25,7 @@ class TerrainMap:
         self.rng = random.Random(seed)
         self.terrain = []     # terrain[y][x] -> terrain code
         self.elevation = []   # elevation[y][x] -> height offset used when drawing
+        self.contours = []    # contours[y][x] -> True if a contour line crosses the tile
         self.randomize()
 
         
@@ -77,17 +78,17 @@ class TerrainMap:
         return elevation
 
     def randomize(self):
-        """Fill the map with random terrain."""
+        """Fill the map with random terrain and mark contour lines."""
         codes = list(TERRAIN_WEIGHTS)
         weights = list(TERRAIN_WEIGHTS.values())
         self.elevation = self.generate_elevation()
         self.terrain = [self.rng.choices(codes, weights, k=self.width)
-                                for _ in range(self.height)]
-        for y in range(self.height):
-            for x in range(self.width):
-                for elevation in CONTOUR_ELEVATIONS:
-                    if abs(self.elevation[y][x] - elevation) < 2:
-                        self.terrain[y][x] = 5
+                        for _ in range(self.height)]
+        # Contour lines are a separate layer, so they never change the terrain.
+        self.contours = [[any(abs(self.elevation[y][x] - level) < 2
+                              for level in CONTOUR_ELEVATIONS)
+                          for x in range(self.width)]
+                         for y in range(self.height)]
 
 
     def in_bounds(self, pos: tuple) -> bool:
