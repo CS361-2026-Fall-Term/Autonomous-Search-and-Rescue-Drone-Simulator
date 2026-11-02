@@ -106,3 +106,9 @@ def test_regenerate_starts_a_new_mission():
     assert sim.mission.operator_target is None   # old destination dropped
     assert sim.terrain.terrain[0][0] == EMPTY
     assert "PERSON" in sim.mission.objects.values()
+
+def test_randomize_only_uses_terrain_codes():
+    terrain = TerrainMap(20, 16, seed=1)
+    allowed = {EMPTY, TREE, MOUNTAIN}
+    assert all(code in allowed for row in terrain.terrain for code in row)
+    assert len(terrain.contours) == 16 and len(terrain.contours[0]) == 20
