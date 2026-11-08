@@ -42,6 +42,8 @@ class Simulation:
         self.drone = Drone(start)
         self.speed = speed
         self.log = log
+        self.targets = []
+        self.current_target = None
 
         self.grid = None
         self.mission = None
@@ -73,8 +75,25 @@ class Simulation:
         """Generate a new random map and start a new mission on it."""
         self.terrain.randomize()
         self.new_mission()
+        
 
     # --- Operator input ---
+
+
+    def clear_targets(self):
+        self.targets = []
+        self.current_target = None
+
+    def push_target(self,tiles: list[tuple]):
+        # print('trying',tiles)
+        if self.current_target:
+            self.targets.append(self.current_target)
+        self.current_target = tiles[0]
+        if len(tiles) > 1:
+            self.targets += tiles[1:]
+        self.send_drone(self.current_target)
+        # print(self.targets)
+
 
     def send_drone(self, tile: tuple):
         """Operator picked a destination tile."""
@@ -87,13 +106,21 @@ class Simulation:
         elif not self.drone.moving:   # picked the drone's own tile
             self._handle_action(self.mission.on_arrival(self.drone.pos))
 
+
+    def _next_target(self)->bool:
+        if not self.targets: return False
+        self.current_target = self.targets.pop()
+        self.send_drone(self.current_target)
+        return True
     # --- Per-frame update ---
 
     def update(self, dt: float):
         """Advance the simulation by dt seconds."""
         route = self.drone.route
         if route is None:
-            self._explore()
+            if not self._next_target():
+                self.current_target = None
+                self._explore()
             return
 
         for cell in route.update(dt):
