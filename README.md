@@ -7,11 +7,19 @@ Requires Python 3.10+.
 ```
 pip install -r requirements.txt
 python game.py          # interactive search-and-rescue simulation
-python main.py --seed 1 # headless rover navigation replayed in matplotlib
-python -m pytest        # run all tests
+python -m pytest        # run all tests (in tests/)
 ```
 
-**Controls (game.py):** left click sends the drone to a tile, Space generates a new map and mission, Esc quits.
+**Controls (game.py):**
+
+| Input | Action |
+|-------|--------|
+| Left click | Send the drone to a tile |
+| Right click + drag | Select an area; its tiles are queued as targets |
+| P | Clear queued targets |
+| 1 / 2 / 3 / 4 | Toggle elevation colors / raised terrain / target backlog / searched tiles |
+| Space | New map and mission |
+| Esc | Quit |
 
 ## Code Layout
 
@@ -25,9 +33,11 @@ python -m pytest        # run all tests
 | `target_identifier.py` | Navigation | Drone field of view, visibility through trees/mountains, object placement |
 | `rover.py` | Navigation | Optimistic A* rover; `update(dt)` drives it in real time at `speed` tiles/second |
 | `astar.py`, `frontier.py`, `grid.py`, `sensor.py` | Navigation | Pathfinding, frontier exploration, occupancy grid, simulated lidar |
-| `integration.py` | Integration | Headless adapter for teammates (see `INTEGRATION_GUIDE.md`) |
-| `main.py`, `visualizer.py` | Display | Command-line rover demo with a matplotlib replay |
+| `integration.py` | Integration | Headless adapter for teammates (see `docs/INTEGRATION_GUIDE.md`) |
 | `config.py` | | Shared settings: map size, drone speed, window size |
+| `tests/` | Testing | Automated tests, one file per component (`python -m pytest`) |
+| `docs/` | Documentation | Supporting guides |
+| `images/` | Display | Tile, drone, and background images |
 
 Everything except `game.py` and `renderer.py` runs without pygame, so it can be tested headless.
 
