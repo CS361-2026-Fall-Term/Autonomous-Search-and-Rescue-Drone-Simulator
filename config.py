@@ -1,8 +1,8 @@
 """Shared settings for the simulation and the pygame front end."""
 
 # --- Map ---
-MAP_WIDTH = 20    # tiles
-MAP_HEIGHT = 16   # tiles
+MAP_WIDTH = 50    # tiles
+MAP_HEIGHT = 40  # tiles
 
 # --- Drone ---
 DRONE_SPEED = 3.0           # tiles per second
