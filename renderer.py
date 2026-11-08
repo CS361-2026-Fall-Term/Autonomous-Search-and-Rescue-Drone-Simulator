@@ -22,6 +22,10 @@ UNKNOWN_COLOR = (250, 220, 60)
 FOUND_COLOR = (255, 255, 255)
 TEXT_COLOR = (0, 0, 0)
 FOV_COLOR = (80, 160, 255, 70)
+SELECT_COLOR = (0, 255, 0, 70)
+TARGET_COLOR = (255, 0, 0, 70)
+VISITED_COLOR = (255, 255, 255, 90)
+QUEUED_TARGET_COLOR = (255, 255, 0, 70)
 CONTOUR_COLOR = (40, 40, 40)
 SHOW_HIDDEN_OBJECTS = True   # draw not-yet-seen objects faintly (for debugging/demo)
 
@@ -37,6 +41,13 @@ class Renderer:
         self.screen = screen
         self.map_width = map_width
         self.map_height = map_height
+
+        # view mode toggles:
+        #   0:Topographic gradient 
+        #   1:Physical elevation
+        #   2:Current Target backlog
+        #   3:Visted tiles
+        self.view_modes=[False,True,False,False]
 
         self.tile_w = screen.get_width() // map_width
         self.tile_h = int((screen.get_height()*0.9) / ((map_height + 1) * 0.5))
@@ -58,15 +69,21 @@ class Renderer:
         self.drone = load_image("drone.png", (self.tile_w / 1.5, self.tile_h / 1.5))
 
         self.font = pygame.font.SysFont(None, 24)
+
+        self.empty = pygame.Surface((self.tile_w, int(self.row_h)), pygame.SRCALPHA)
+
         self.fov_tile = pygame.Surface((self.tile_w, int(self.row_h)), pygame.SRCALPHA)
         self.fov_tile.fill(FOV_COLOR)
+
+        self.select_tile = pygame.Surface((self.tile_w, int(self.row_h)), pygame.SRCALPHA)
+        self.select_tile.fill(SELECT_COLOR)
 
     # --- Coordinates ---
 
     def tile_top(self, pos: tuple, terrain) -> float:
         """Screen y of a tile's top edge. Every layer uses this so they line up."""
         x, y = pos
-        return y * self.row_h - terrain.elevation[y][x] - self.lift[y][x] + self.buffer
+        return y * self.row_h - (terrain.elevation[y][x] if self.view_modes[1] else 0) - self.lift[y][x] + self.buffer
 
     def screen_to_tile(self, screen_pos: tuple):
         """Return the (x, y) tile under a screen position, or None if off the map."""
@@ -103,7 +120,7 @@ class Renderer:
 
     # --- Drawing ---
 
-    def draw(self, sim):
+    def draw(self, sim,selecting,select_end):
         self.terrain = sim.terrain
         self.screen.blit(self.background, (0, 0))
         self._draw_terrain(sim.terrain)
@@ -111,6 +128,29 @@ class Renderer:
         self._draw_objects(sim.mission, sim.terrain)
         self._draw_drone(sim.drone, sim.terrain)
         self._draw_status(sim.status())
+        if self.view_modes[2]:
+            self._draw_blank_tile(sim.targets,sim.terrain,QUEUED_TARGET_COLOR)
+            if sim.current_target is not None:
+                self._draw_blank_tile([sim.current_target],sim.terrain, TARGET_COLOR)
+        if self.view_modes[3]:
+            self._draw_blank_tile(list(sim.mission.searched), self.terrain, VISITED_COLOR)
+        self._draw_select(selecting,select_end,sim.terrain)
+
+
+    def _draw_select(self,selecting,select_end,terrain):
+        if selecting is None:
+            return
+        (sx,sy) = selecting
+        (ex,ey) = select_end
+        if sy > ey:
+            sy,ey = ey,sy
+        if sx > ex:
+            sx,ex = ex,sx
+        self._draw_blank_tile([(x,y) for x in range(sx,ex+1) for y in range(sy,ey+1)],terrain,SELECT_COLOR)
+        # for x in range(sx,ex+1):
+        #     for y in range(sy,ey+1):
+        #         self.screen.blit(self.select_tile, (x * self.tile_w, (self.row_h*0.5)+self.tile_top((x, y), terrain)))
+        
 
     def _get_elevation_color(self, elevation, lower_bound, upper_bound,sharpness):
         
@@ -188,15 +228,18 @@ class Renderer:
                 top = self.tile_top((x, y), terrain)
 
                 if code == TREE:
-                    self.screen.blit(self._height_overlaw(self.tree, terrain.elevation[y][x]), (left, top))
+                    self.screen.blit(self._height_overlaw(self.tree, terrain.elevation[y][x])
+                                    if self.view_modes[0] else self.tree, (left, top))
                 elif code == MOUNTAIN:
-                    self.screen.blit(self._height_overlaw(self.mountain, terrain.elevation[y][x]), (left, top))
+                    self.screen.blit(self._height_overlaw(self.mountain, terrain.elevation[y][x])
+                                    if self.view_modes[0] else self.mountain, (left, top))
                 elif code == BIG_MOUNTAIN:
                     self.screen.blit(self.big_mountain, (left, top - self.tile_h / 4))
                 elif code == BIG_MOUNTAIN_PART:
                     pass   # covered by the BIG_MOUNTAIN image
                 else:
-                    self.screen.blit(self._height_overlaw(self.base, terrain.elevation[y][x]), (left, top))
+                    self.screen.blit(self._height_overlaw(self.base, terrain.elevation[y][x])
+                                    if self.view_modes[0] else self.base, (left, top))
                 if terrain.contours[y][x]:
                     mid = top + self.row_h / 2
                     pygame.draw.line(self.screen, CONTOUR_COLOR,
@@ -204,8 +247,21 @@ class Renderer:
 
     def _draw_fov(self, cells, terrain):
         """Shade the tiles in the drone's current view cone."""
+        if not cells:
+            return
+
         for (x, y) in cells:
             self.screen.blit(self.fov_tile, (x * self.tile_w, self.tile_top((x, y), terrain)))
+
+    def _draw_blank_tile(self, cells, terrain,color):
+        """Shade the tiles in the drone's current view cone."""
+        if not cells:
+            return
+        t = self.empty
+        t.fill(color)
+        # print(cells)
+        for (x, y) in cells:
+            self.screen.blit(t, (x * self.tile_w, (self.row_h*0.5)+self.tile_top((x, y), terrain)))
 
     def _draw_objects(self, mission, terrain):
         """
