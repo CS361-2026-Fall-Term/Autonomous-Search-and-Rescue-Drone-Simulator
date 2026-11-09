@@ -72,7 +72,7 @@ class Renderer:
         tile_size = (self.tile_w, self.tile_h)
         self.background = load_image("background.jpg", screen.get_size(), alpha=False)
         self.base = load_image_tall("tall/base_tile.png", tile_size)
-        self.tree = load_image("fancy/tree_tile.png", tile_size)
+        self.tree = load_image_tall("tall/tree_tile.png", tile_size)
         self.mountain = load_image_tall("tall/mountain_tile.png", tile_size)
         self.sand = load_image_tall("tall/sand_tile.png", tile_size)
         self.water = load_image_tall("tall/water_tile.png", tile_size)
@@ -149,7 +149,7 @@ class Renderer:
 
     # --- Drawing ---
 
-    def draw(self, sim,selecting,select_end):
+    def draw(self, sim,selecting,select_end,lkp=False):
         self.terrain = sim.terrain
         self.screen.blit(self.background, (0, 0))
         self._draw_terrain(sim.terrain)
@@ -161,7 +161,10 @@ class Renderer:
         self._draw_buttons()
 
         # Values are for mission status, location, % map searched, and speed.
-        self._draw_status(sim.status()[0], sim.status()[1], sim.status()[2], sim.status()[3])
+        if not lkp:
+            self._draw_status(sim.status()[0], sim.status()[1], sim.status()[2], sim.status()[3])
+        else:
+            self._draw_status('Click Last Known Position',None, None, None)
 
         if self.view_modes[2]:
             self._draw_blank_tile(sim.targets,sim.terrain,QUEUED_TARGET_COLOR)
@@ -263,10 +266,8 @@ class Renderer:
                 top = self.tile_top((x, y), terrain)
 
                 if code == TREE:
-                    self.screen.blit(self._height_overlaw(self.base, terrain.elevation[y][x])
-                                     if self.view_modes[0] else self.base, (left, top))
                     self.screen.blit(self._height_overlaw(self.tree, terrain.elevation[y][x])
-                                    if self.view_modes[0] else self.tree, (left, top))
+                            if self.view_modes[0] else self.tree, (left, top))
                 elif code == MOUNTAIN:
                     if terrain.elevation[y][x] > (config.MAX_ELEVATION-config.MIN_ELEVATION) * 0.95 + config.MIN_ELEVATION:
                         self.screen.blit(self._height_overlaw(self.mountain_top, terrain.elevation[y][x])
