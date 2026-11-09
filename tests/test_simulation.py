@@ -48,7 +48,7 @@ def test_drone_flies_over_time():
     run_for(sim, 1.0)
     assert sim.drone.pos == (4, 0)
     assert not sim.drone.moving
-    assert "Searching" in sim.status()
+    assert "Searching" in sim.status()[0]
 
 
 def test_unreachable_destination_keeps_drone_still():
