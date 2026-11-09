@@ -165,11 +165,11 @@ def test_status_text():
     grid = make_empty_grid()
     grid[2][3] = TREE
     m = Mission(grid, {(3, 3): "PERSON"})
-    assert "Searching" in m.status()
+    assert "Searching" in m.status()[0]
     m.on_move((3, 0), (3, 1))
-    assert m.status() == "Investigating (3, 3)"
+    assert m.status()[0] == "Investigating (3, 3)"
     m.on_arrival((3, 3))
-    assert m.status() == "Person found at (3, 3)!"
+    assert m.status()[0] == "Person found at (3, 3)!"
 
 # --- Search coverage ---
 
