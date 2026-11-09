@@ -2,7 +2,7 @@
 
 # --- Map ---
 MAP_WIDTH = 50    # tiles
-MAP_HEIGHT = 40   # tiles
+MAP_HEIGHT = 40  # tiles
 
 # --- Drone ---
 DRONE_SPEED = 3.0           # tiles per second
