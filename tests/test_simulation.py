@@ -136,4 +136,42 @@ def test_operator_can_still_move_drone_after_found():
     assert sim.drone.pos == (4, 0)
     assert sim.mission.last_fov                       # cone moved with the drone
     assert all(x >= 4 for x, _ in sim.mission.last_fov)
+
+def test_no_object_is_investigated_twice(monkeypatch):
+    """Run seeded missions with operator clicks; each unknown object is
+    investigated at most once (a click only pauses and resumes it)."""
+    import random
+    from collections import Counter
+    import mission as mission_mod
+
+    started, resumed = Counter(), Counter()
+    orig_start, orig_go = mission_mod.Mission.start_next, mission_mod.Mission.operator_go
+
+    def start_next(self):
+        action = orig_start(self)
+        if action:
+            started[(id(self), action[1])] += 1
+        return action
+
+    def operator_go(self, tile):
+        if self.current_poi is not None:
+            resumed[(id(self), self.current_poi)] += 1
+        return orig_go(self, tile)
+
+    monkeypatch.setattr(mission_mod.Mission, "start_next", start_next)
+    monkeypatch.setattr(mission_mod.Mission, "operator_go", operator_go)
+
+    for seed in range(10):
+        rng = random.Random(seed)
+        sim = Simulation(20, 16, seed=seed, log=lambda *_: None)
+        for frame in range(3000):
+            if frame % 150 == 75:                      # operator clicks mid-search
+                sim.push_target([(rng.randrange(20), rng.randrange(16))])
+            sim.update(1 / 30)
+            if sim.mission.found:
+                break
+
+    assert started, "the test maps should produce some unknown objects"
+    for poi, count in started.items():
+        assert count - resumed[poi] <= 1
     
