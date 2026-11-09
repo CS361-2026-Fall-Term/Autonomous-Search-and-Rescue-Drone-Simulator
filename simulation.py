@@ -140,7 +140,8 @@ class Simulation:
             self._handle_action(self._route_failed())
 
     def status(self) -> str:
-        return self.mission.status()
+        # Side note: is speed really necessary?
+        return (self.mission.status()[0], (f'Position: {str(self.drone.pos)}'), f'% Map searched: {self.mission.status()[1]}', 'Speed: 4 tiles/s')
 
     # --- Internal helpers ---
 
@@ -211,3 +212,8 @@ class Simulation:
                 continue
 
             return
+
+    def reset_drone_pos(self):
+        self.drone.pos = (0, 0)
+        self.drone.route = None
+        self.mission.cancel_operator_command()

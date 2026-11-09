@@ -48,6 +48,9 @@ class Mission:
         self.searched = set()        # tiles the drone has had in view
         self.last_step = None        # (dx, dy) of the previous move, for smooth turning
 
+        self.total_grid_size = len(self.grid) * len(self.grid[0])
+        self.percent_searched = 0.0
+
     # --- Called by the game ---
 
     def look(self, pos: tuple):
@@ -63,6 +66,9 @@ class Mission:
             if get_visibility(self.grid, pos, cell, self.heading) >= DETECT_THRESHOLD
         )
         self.searched.add(pos)
+
+        self.percent_searched = (len(self.searched) / self.total_grid_size) * 100
+
         detections = scan(self.grid, self.objects, pos, self.heading)
         self.last_detections = detections
         self._record(detections)
@@ -156,12 +162,12 @@ class Mission:
     def status(self) -> str:
         """Short text for the screen."""
         if self.found is not None:
-            return f"Person found at {self.found}!"
+            return (f"Person found at {self.found}!", str("{:.3f}".format(self.percent_searched)))
         if self.current_poi is not None:
-            return f"Investigating {self.current_poi}"
+            return (f"Investigating {self.current_poi}", str("{:.3f}".format(self.percent_searched)))
         if self.operator_target is not None:
-            return f"Flying to {self.operator_target}"
-        return "Searching autonomously - click a tile to redirect"
+            return (f"Flying to {self.operator_target}", str("{:.3f}".format(self.percent_searched)))
+        return ("Searching autonomously", str("{:.3f}".format(self.percent_searched)))
 
     # --- Internal helpers ---
 
@@ -188,4 +194,6 @@ class Mission:
         self.current_poi = None
         self.operator_target = None
         return ("found", pos)
-    
+
+    def cancel_operator_command(self):
+            self.operator_target = None
