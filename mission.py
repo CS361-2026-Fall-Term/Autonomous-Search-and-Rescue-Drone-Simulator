@@ -15,7 +15,7 @@ from target_identifier import (
     scan,
     get_pois,
     find_person,
-    heading_from_move,
+    smoothed_heading,
     inspect,
     get_fov_cells,
     get_grid_size,
@@ -46,15 +46,17 @@ class Mission:
         self.last_fov = []           # cells in the most recent scan
         self.last_detections = []
         self.searched = set()        # tiles the drone has had in view
+        self.last_step = None        # (dx, dy) of the previous move, for smooth turning
 
     # --- Called by the game ---
 
     def look(self, pos: tuple):
         """Scan from pos with the current heading. Use at mission start."""
+        # The cone always follows the drone, even after the person is found.
+        self.last_fov = get_fov_cells(pos, self.heading, get_grid_size(self.grid))
         if self.found is not None:
             return None
 
-        self.last_fov = get_fov_cells(pos, self.heading, get_grid_size(self.grid))
         # Only count tiles the drone could actually detect something on.
         self.searched.update(
             cell for cell in self.last_fov
@@ -85,9 +87,9 @@ class Mission:
 
     def on_move(self, prev: tuple, cur: tuple):
         """Call each time the drone moves to a new tile."""
-        if self.found is not None:
-            return None
-        self.heading = heading_from_move(prev, cur, self.heading)
+        step = (cur[0] - prev[0], cur[1] - prev[1])
+        self.heading = smoothed_heading(self.last_step, step, self.heading)
+        self.last_step = step
         return self.look(cur)
 
     def on_arrival(self, pos: tuple):
@@ -186,3 +188,4 @@ class Mission:
         self.current_poi = None
         self.operator_target = None
         return ("found", pos)
+    
