@@ -10,8 +10,8 @@ def make_empty_grid(width=7, height=7):
 
 def test_on_move_updates_heading():
     m = Mission(make_empty_grid(), {}, heading="N")
-    m.on_move((2, 2), (3, 3))       # diagonal down-right while facing N
-    assert m.heading == "S"
+    m.on_move((2, 2), (3, 3))       # diagonal down-right
+    assert m.heading == "SE"
 
 
 def test_look_at_start_finds_person_in_view():
@@ -190,3 +190,46 @@ def test_tiles_behind_three_trees_are_not_searched():
     m.look((3, 0))
     assert (3, 3) in m.searched         # visibility 25: still detectable
     assert (3, 4) not in m.searched     # visibility 12: too hidden
+
+def test_diagonal_move_scans_diagonally():
+    m = Mission(make_empty_grid(), {(5, 5): "PERSON"}, heading="N")
+    # Moving down-right faces SE, so the person further along the diagonal is seen
+    assert m.on_move((2, 2), (3, 3)) == ("found", (5, 5))
+
+
+def test_heading_steady_on_zigzag_path():
+    m = Mission(make_empty_grid(10, 10), {}, heading="S")
+    path = [(0, 0), (1, 0), (2, 1), (3, 1), (4, 2), (5, 2)]   # E, SE, E, SE, E
+    headings = []
+    for prev, cur in zip(path, path[1:]):
+        m.on_move(prev, cur)
+        headings.append(m.heading)
+    assert headings == ["E", "SE", "SE", "SE", "SE"]
+
+
+# --- Looking straight down ---
+
+def test_flying_over_person_finds_them():
+    m = Mission(make_empty_grid(), {(3, 1): "PERSON"}, heading="N")
+    # Facing N, the person is behind the cone, but the drone flies right over them
+    assert m.on_move((3, 0), (3, 1)) == ("found", (3, 1))
+
+
+def test_flying_over_animal_identifies_it():
+    m = Mission(make_empty_grid(), {(3, 1): "ANIMAL"}, heading="N")
+    assert m.on_move((4, 1), (3, 1)) is None
+    assert m.known[(3, 1)] == "ANIMAL"
+    assert (3, 1) in m.searched
+
+
+# --- After the person is found ---
+
+def test_cone_follows_drone_after_person_found():
+    m = Mission(make_empty_grid(), {(3, 3): "PERSON"})
+    m.on_move((3, 0), (3, 1))
+    assert m.found == (3, 3)
+    m.on_move((3, 1), (4, 1))                  # operator keeps flying east
+    assert m.heading == "SE"                   # S then E combined
+    assert m.last_fov[0] == (5, 2)             # cone is in front of the new position
+    assert m.on_move((4, 1), (5, 1)) is None   # no new actions after the person is found
+    
