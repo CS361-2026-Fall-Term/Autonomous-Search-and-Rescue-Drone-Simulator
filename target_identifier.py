@@ -15,8 +15,10 @@ TREE = 1
 MOUNTAIN = 2
 BIG_MOUNTAIN = 3        # top-left tile of a 2x2 mountain
 BIG_MOUNTAIN_PART = 4   # other three tiles of a 2x2 mountain
+WATER = 5
+SAND = 6
 
-BLOCKING_TILES = {MOUNTAIN, BIG_MOUNTAIN, BIG_MOUNTAIN_PART}
+BLOCKING_TILES = {MOUNTAIN, BIG_MOUNTAIN, BIG_MOUNTAIN_PART,WATER}
 
 # Visibility rules
 TREE_FACTOR = 0.5         # each tree in the way halves visibility
