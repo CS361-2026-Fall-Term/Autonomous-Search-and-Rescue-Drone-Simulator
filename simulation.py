@@ -61,6 +61,8 @@ class Simulation:
         """
         self.terrain.clear(self.drone.pos)   # drone never starts on a mountain
         self.drone.route = None
+        self.targets = None
+        self.current_target = None
         self.coverage_done = False
 
         self.grid = self.terrain.to_nav_grid()
@@ -75,6 +77,7 @@ class Simulation:
     def regenerate(self):
         """Generate a new random map and start a new mission on it."""
         self.terrain.randomize()
+        self.reset_drone_pos()
         self.new_mission()
         
 
