@@ -232,4 +232,52 @@ def test_cone_follows_drone_after_person_found():
     assert m.heading == "SE"                   # S then E combined
     assert m.last_fov[0] == (5, 2)             # cone is in front of the new position
     assert m.on_move((4, 1), (5, 1)) is None   # no new actions after the person is found
+
+# --- Duplicate POI regression tests (PBI-08) ---
+
+def test_unknown_seen_from_several_positions_is_queued_once():
+    grid = make_empty_grid()
+    grid[2][3] = TREE
+    m = Mission(grid, {(3, 3): "ROCK", (2, 3): "ANIMAL"})
+    m.on_move((3, 0), (3, 1))          # both unknown; one investigated, one queued
+    queued = list(m.queue)
+    m.on_move((3, 1), (3, 0))          # move away and back: seen again
+    m.on_move((3, 0), (3, 1))
+    assert m.queue == queued
+    assert m.queue.count(queued[0]) == 1
+
+
+def test_object_identified_from_distance_leaves_queue():
+    grid = make_empty_grid()
+    grid[2][3] = TREE
+    m = Mission(grid, {(3, 3): "ANIMAL", (2, 3): "ROCK"})
+    m.on_move((3, 0), (3, 1))
+    queued = m.queue[0]
+    m._record([(queued, "ROCK" if queued == (2, 3) else "ANIMAL", 100)])
+    assert queued not in m.queue
+    assert queued in m.investigated
+
+
+def test_operator_clicks_during_investigation_do_not_duplicate():
+    grid = make_empty_grid()
+    grid[2][3] = TREE
+    m = Mission(grid, {(3, 3): "ROCK"})
+    m.on_move((3, 0), (3, 1))
+    assert m.current_poi == (3, 3)
+    m.operator_go((0, 6))              # click while investigating
+    m.operator_go((6, 6))              # and click again
+    assert m.queue.count((3, 3)) == 1
+    assert m.on_arrival((6, 6)) == ("investigate", (3, 3))   # resumes once
+    assert m.queue == []
+
+
+def test_unreachable_object_is_not_queued_again():
+    grid = make_empty_grid()
+    grid[2][3] = TREE
+    m = Mission(grid, {(3, 3): "ROCK"})
+    m.on_move((3, 0), (3, 1))
+    m.poi_unreachable()
+    m.on_move((3, 1), (3, 0))
+    m.on_move((3, 0), (3, 1))          # seen as unknown again
+    assert m.queue == [] and m.current_poi is None
     
