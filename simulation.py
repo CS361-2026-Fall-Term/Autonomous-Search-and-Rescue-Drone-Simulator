@@ -10,6 +10,7 @@ import random
 
 from config import MAP_WIDTH, MAP_HEIGHT, DRONE_SPEED, DRONE_SENSOR_RADIUS
 from mission import Mission
+from probability import build_probability_map
 from rover import Rover, SUCCESS, STUCK
 from target_identifier import place_objects
 from world import TerrainMap
@@ -69,7 +70,8 @@ class Simulation:
         if objects is None:
             objects = place_objects(self.terrain.terrain, exclude=[self.drone.pos],
                                     seed=self.rng.randrange(2**32))
-        self.mission = Mission(self.terrain.terrain, objects)
+        probability = build_probability_map(self.terrain.terrain, self.terrain.elevation)
+        self.mission = Mission(self.terrain.terrain, objects, probability=probability)
         self.log(f"Objects placed: {objects}")
 
         self._handle_action(self.mission.look(self.drone.pos))
