@@ -12,7 +12,7 @@ Run with:  python game.py
 import os
 import pygame
 
-from config import (SCREEN_WIDTH, SCREEN_HEIGHT, FPS, WINDOW_TITLE,
+from config import (SCREEN_WIDTH, SCREEN_HEIGHT, SIDEBAR_WIDTH, FPS, WINDOW_TITLE,
                     MAP_WIDTH, MAP_HEIGHT, MAX_FRAME_DT)
 from renderer import Renderer, IMAGE_DIR
 from simulation import Simulation
@@ -28,9 +28,11 @@ class Game:
         self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
         self.clock = pygame.time.Clock()
         self.running = True
+        self.paused = False
+        
         self.selecting = None
         self.select_end = None
-        self.renderer = Renderer(self.screen, MAP_WIDTH, MAP_HEIGHT)
+        self.renderer = Renderer(self.screen, MAP_WIDTH, MAP_HEIGHT, SIDEBAR_WIDTH)
         self.sim = Simulation(MAP_WIDTH, MAP_HEIGHT, seed=seed)
 
     def handle_events(self):
@@ -52,22 +54,31 @@ class Game:
                     self.renderer.view_modes[3] = not self.renderer.view_modes[3]
                 elif event.key == pygame.K_p:
                     self.sim.clear_targets()
+                    
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 if event.button == 1:
-                    tile = self.renderer.screen_to_tile(event.pos)
-                    if tile is not None:
-                        self.sim.push_target([tile])
+                    if self.renderer.debug_button_hb.collidepoint(event.pos):
+                        self.renderer.toggle_debug()
+                    elif self.renderer.pause_button_hb.collidepoint(event.pos):
+                        self.paused = not self.paused # should stop drone search and switch button sprite, clicking again should resume and swap sprite again
+                    elif self.renderer.reset_button_hb.collidepoint(event.pos):
+                        self.sim.reset_drone_pos() 
+                    else:
+                        tile = self.renderer.screen_to_tile(event.pos)
+                        if tile is not None:
+                            self.sim.push_target([tile])
                 elif event.button == 3:
                     tile = self.renderer.screen_to_tile(event.pos)
                     if tile is not None:
                         self.selecting = tile
                         self.select_end = tile
-            
+       
             elif event.type == pygame.MOUSEMOTION:
                 if self.selecting is not None:
                     tile = self.renderer.screen_to_tile(event.pos)
                     if tile is not None:
                         self.select_end = self.renderer.screen_to_tile(event.pos)
+                      
             elif event.type == pygame.MOUSEBUTTONUP:
                 if self.selecting is not None:
                     (sx,sy) = self.selecting
@@ -90,7 +101,8 @@ class Game:
             dt = min(self.clock.tick(FPS) / 1000, MAX_FRAME_DT)
 
             self.handle_events()
-            self.sim.update(dt)
+            if not self.paused:
+                self.sim.update(dt)
             self.renderer.update(dt, pygame.mouse.get_pos())
             self.renderer.draw(self.sim,self.selecting, self.select_end)
             pygame.display.flip()
