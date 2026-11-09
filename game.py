@@ -10,7 +10,6 @@ Run with:  python game.py
 """
 
 import os
-
 import pygame
 
 from config import (SCREEN_WIDTH, SCREEN_HEIGHT, FPS, WINDOW_TITLE,
@@ -85,7 +84,7 @@ class Game:
 
             
 
-    def run(self):
+    def main(self):
         while self.running:
             # dt is seconds since the last frame, so movement doesn't depend on frame rate.
             dt = min(self.clock.tick(FPS) / 1000, MAX_FRAME_DT)
@@ -99,4 +98,5 @@ class Game:
 
 
 if __name__ == "__main__":
-    Game().run()
+    Game().main()
+
