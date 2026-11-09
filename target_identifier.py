@@ -7,6 +7,7 @@ Grid format matches the terrain map (world.py):
 Positions are (x, y): x = column, y = row.
 """
 
+import math
 import random
 
 # Tile codes (used by world.py and renderer.py)
@@ -18,7 +19,7 @@ BIG_MOUNTAIN_PART = 4   # other three tiles of a 2x2 mountain
 WATER = 5
 SAND = 6
 
-BLOCKING_TILES = {MOUNTAIN, BIG_MOUNTAIN, BIG_MOUNTAIN_PART,WATER}
+BLOCKING_TILES = {MOUNTAIN, BIG_MOUNTAIN, BIG_MOUNTAIN_PART}
 
 # Visibility rules
 TREE_FACTOR = 0.5         # each tree in the way halves visibility
@@ -26,11 +27,19 @@ IDENTIFY_THRESHOLD = 75   # at or above: true type is reported
 DETECT_THRESHOLD = 25     # at or above: reported as UNKNOWN
 
 DIRECTIONS = {
-    "N": (0, -1),
-    "E": (1, 0),
-    "S": (0, 1),
-    "W": (-1, 0),
+    "N":  (0, -1),
+    "NE": (1, -1),
+    "E":  (1, 0),
+    "SE": (1, 1),
+    "S":  (0, 1),
+    "SW": (-1, 1),
+    "W":  (-1, 0),
+    "NW": (-1, -1),
 }
+
+# Headings in order around the compass, starting east and turning clockwise
+# (y grows downward on the map, so +90 degrees points south).
+COMPASS = ["E", "SE", "S", "SW", "W", "NW", "N", "NE"]
 
 DEFAULT_OBJECT_COUNTS = {"PERSON": 1, "ANIMAL": 3, "ROCK": 3}
 
@@ -53,82 +62,121 @@ def heading_from_move(prev: tuple, cur: tuple, last_heading: str) -> str:
     """
     Return the drone's heading after moving from prev to cur.
 
-    The drone can move diagonally, but the FOV cone only faces N/E/S/W.
-    For a diagonal move, keep the last heading if it matches one part
-    of the move; otherwise pick the vertical direction.
+    The heading is the direction of the move, including diagonals
+    (e.g. moving down and right gives "SE").
     If the drone did not move, keep the last heading.
     """
     dx, dy = cur[0] - prev[0], cur[1] - prev[1]
+    step = ((dx > 0) - (dx < 0), (dy > 0) - (dy < 0))
 
-    options = []
-    if dy < 0:
-        options.append("N")
-    if dy > 0:
-        options.append("S")
-    if dx > 0:
-        options.append("E")
-    if dx < 0:
-        options.append("W")
+    if step == (0, 0):
+        return last_heading
 
-    if not options:
+    for name, direction in DIRECTIONS.items():
+        if direction == step:
+            return name
+    return last_heading
+
+
+def smoothed_heading(last_step, step: tuple, last_heading: str) -> str:
+    """
+    Return a heading that follows the last two moves combined.
+
+    Paths often zig-zag between a straight and a diagonal step (E, SE, E, SE).
+    Facing each single step would make the cone flip back and forth, so the
+    drone faces the direction of the two steps added together instead:
+    E + SE points between them and rounds to SE, which stays steady.
+    A turn (E then N) gives the in-between heading (NE) for one step.
+
+    Args:
+        last_step: (dx, dy) of the previous move, or None for the first move.
+        step: (dx, dy) of this move.
+        last_heading: Heading to keep if the drone did not move.
+    """
+    if step == (0, 0):
         return last_heading
-    if last_heading in options:
-        return last_heading
-    return options[0]
+    if last_step is not None:
+        combined = (last_step[0] + step[0], last_step[1] + step[1])
+        if combined != (0, 0):
+            return heading_toward((0, 0), combined)
+    return heading_from_move((0, 0), step, last_heading)
 
 
 def heading_toward(drone_pos: tuple, target: tuple) -> str:
     """
-    Return the N/E/S/W heading that best faces the target.
-    Uses the larger of the two distances; ties go to N/S.
+    Return the heading (one of 8) that best faces the target.
+
+    Each heading covers a 45-degree slice of the compass; the target's
+    direction is rounded to the nearest one. If the target is the drone's
+    own tile, "S" is returned.
     """
     dx = target[0] - drone_pos[0]
     dy = target[1] - drone_pos[1]
 
-    if abs(dy) >= abs(dx):
-        return "S" if dy > 0 else "N"
-    return "E" if dx > 0 else "W"
+    if dx == 0 and dy == 0:
+        return "S"
+
+    angle = math.atan2(dy, dx)
+    sector = round(angle / (math.pi / 4)) % 8
+    return COMPASS[sector]
+
+
+def is_diagonal(heading: str) -> bool:
+    dx, dy = DIRECTIONS[heading]
+    return dx != 0 and dy != 0
 
 
 def get_fov_cells(drone_pos: tuple, heading: str, grid_size: tuple,
                   depth: int = 5, half_width: int = 2) -> list:
     """
-    Return cells (x, y) inside the drone's cone-shaped FOV.
+    Return cells (x, y) inside the drone's cone-shaped FOV, nearest first.
+
+    The cone holds the cells strictly within 45 degrees of the heading,
+    up to `depth` steps away and at most `half_width` cells to either side
+    of the center line. With the defaults, cardinal and diagonal cones
+    both cover 19 cells on an open map.
 
     Args:
         drone_pos: (x, y) of the drone.
-        heading: "N", "E", "S", or "W".
+        heading: "N", "NE", "E", "SE", "S", "SW", "W", or "NW".
         grid_size: (width, height) of the grid.
         depth: Maximum number of cells forward.
         half_width: Maximum cone width on either side of its center.
     """
     if heading not in DIRECTIONS:
-        raise ValueError("Heading must be N, E, S, or W")
+        raise ValueError("Heading must be one of " + ", ".join(DIRECTIONS))
 
     x, y = drone_pos
     width, height = grid_size
     dx, dy = DIRECTIONS[heading]
 
-    # Perpendicular to the heading, used to widen the cone.
-    perp_x = -dy
-    perp_y = dx
+    candidates = []
 
-    visible_cells = []
+    if not is_diagonal(heading):
+        # Straight cone: rows that widen by one cell per step, up to half_width.
+        perp_x, perp_y = -dy, dx
+        for distance in range(1, depth + 1):
+            cone_width = min(distance - 1, half_width)
+            center_x = x + dx * distance
+            center_y = y + dy * distance
+            for offset in range(-cone_width, cone_width + 1):
+                candidates.append((center_x + perp_x * offset,
+                                   center_y + perp_y * offset))
+    else:
+        # Diagonal cone: cells that are at least one step along both parts
+        # of the heading (e.g. right AND down for SE), within `depth` steps,
+        # and at most `half_width` cells off the center diagonal.
+        for distance in range(1, depth + 1):
+            for step_x in range(1, distance + 1):
+                for step_y in range(1, distance + 1):
+                    if max(step_x, step_y) != distance:
+                        continue
+                    if abs(step_x - step_y) > half_width:
+                        continue
+                    candidates.append((x + dx * step_x, y + dy * step_y))
 
-    for distance in range(1, depth + 1):
-        cone_width = min(distance - 1, half_width)
-
-        center_x = x + dx * distance
-        center_y = y + dy * distance
-
-        for offset in range(-cone_width, cone_width + 1):
-            target_x = center_x + perp_x * offset
-            target_y = center_y + perp_y * offset
-
-            if 0 <= target_x < width and 0 <= target_y < height:
-                visible_cells.append((target_x, target_y))
-
-    return visible_cells
+    return [(cx, cy) for cx, cy in candidates
+            if 0 <= cx < width and 0 <= cy < height]
 
 
 def step_toward(start: int, end: int) -> int:
@@ -139,18 +187,31 @@ def get_path_cells(drone_pos: tuple, heading: str, cell: tuple) -> list:
     """
     Return the cells between the drone and the target, not including either.
 
-    No diagonal steps: the path goes straight forward along the heading
-    until it is level with the target, then sideways to the target.
-    This keeps the path inside the cone.
+    Straight headings: go forward along the heading until level with the
+    target, then sideways to it (no diagonal steps).
+    Diagonal headings: step diagonally until level with the target in one
+    direction, then straight to it.
+    Either way the path stays inside the cone.
     """
     if heading not in DIRECTIONS:
-        raise ValueError("Heading must be N, E, S, or W")
+        raise ValueError("Heading must be one of " + ", ".join(DIRECTIONS))
 
     x, y = drone_pos
     target_x, target_y = cell
     path = []
 
-    if heading in ("N", "S"):
+    if is_diagonal(heading):
+        while x != target_x and y != target_y:
+            x += step_toward(x, target_x)
+            y += step_toward(y, target_y)
+            path.append((x, y))
+        while x != target_x:
+            x += step_toward(x, target_x)
+            path.append((x, y))
+        while y != target_y:
+            y += step_toward(y, target_y)
+            path.append((x, y))
+    elif heading in ("N", "S"):
         # Forward = along y, then sideways = along x.
         while y != target_y:
             y += step_toward(y, target_y)
@@ -215,16 +276,22 @@ def scan(grid, objects: dict, drone_pos: tuple, heading: str,
         grid: Rows of tile codes or Tile objects, indexed grid[y][x].
         objects: Dict mapping (x, y) to object type, e.g. {(3, 4): "PERSON"}.
         drone_pos: (x, y) of the drone.
-        heading: "N", "E", "S", or "W".
+        heading: One of the 8 headings in DIRECTIONS.
 
     Returns:
         List of (position, reported_type, visibility).
         Objects below the detection threshold are left out.
+
+    The drone also looks straight down at its own tile. An object directly
+    below it is always identified, the same as hovering over it in inspect().
     """
     fov_cells = get_fov_cells(drone_pos, heading, get_grid_size(grid),
                               depth, half_width)
 
     detections = []
+
+    if drone_pos in objects:
+        detections.append((drone_pos, classify(objects[drone_pos], 100), 100))
 
     for cell in fov_cells:
         if cell not in objects:

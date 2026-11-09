@@ -20,14 +20,14 @@ OBJECT_COLORS = {
 }
 UNKNOWN_COLOR = (250, 220, 60)
 FOUND_COLOR = (255, 255, 255)
-TEXT_COLOR = (0, 0, 0)
-FOV_COLOR = (80, 160, 255, 70)
+TEXT_COLOR = (50, 50, 50)
+FOV_COLOR = (80, 160, 255, 70) 
+FONT_SIZE = 18
 SELECT_COLOR = (0, 255, 0, 70)
 TARGET_COLOR = (255, 0, 0, 70)
 VISITED_COLOR = (255, 255, 255, 90)
 QUEUED_TARGET_COLOR = (255, 255, 0, 70)
 CONTOUR_COLOR = (40, 40, 40)
-SHOW_HIDDEN_OBJECTS = True   # draw not-yet-seen objects faintly (for debugging/demo)
 
 
 def load_image(name: str, size: tuple, alpha: bool = True) -> pygame.Surface:
@@ -42,11 +42,15 @@ def load_image_tall(name: str, size: tuple, alpha: bool = True) -> pygame.Surfac
 
 
 class Renderer:
-    def __init__(self, screen: pygame.Surface, map_width: int, map_height: int):
+    def __init__(self, screen: pygame.Surface, map_width: int, map_height: int, sidebar_width: int):
         self.screen = screen
         self.map_width = map_width
         self.map_height = map_height
-
+        self.sidebar_width = sidebar_width
+        
+        self.map_x_offset = sidebar_width
+        self.show_hidden_objects = True # Debugging hidden objects (used to be final)
+        
         # view mode toggles:
         #   0:Topographic gradient 
         #   1:Physical elevation
@@ -54,7 +58,7 @@ class Renderer:
         #   3:Visted tiles
         self.view_modes=[False,True,False,False]
 
-        self.tile_w = screen.get_width() // map_width
+        self.tile_w = (screen.get_width() - sidebar_width) // map_width
         self.tile_h = int((screen.get_height()*0.9) / ((map_height + 1) * 0.5))
         self.row_h = self.tile_h / 2
         self.buffer = screen.get_height()*0.05
@@ -72,13 +76,26 @@ class Renderer:
         self.mountain = load_image_tall("tall/mountain_tile.png", tile_size)
         self.sand = load_image_tall("tall/sand_tile.png", tile_size)
         self.water = load_image_tall("tall/water_tile.png", tile_size)
-
+        self.mountain_top = load_image_tall("tall/mountain_top_tile.png", tile_size)
 
         self.big_mountain = load_image("fancy/mountain_tile.png", (self.tile_w * 2, self.tile_h * 2))
         self.drone = load_image("drone.png", (self.tile_w / 1.5, self.tile_h / 1.5))
 
 
-        self.font = pygame.font.SysFont(None, 24)
+
+
+        self.button_dimensions = ((self.screen.get_width() - sidebar_width) // 10, self.screen.get_height() // 10)
+        self.button_height = self.screen.get_height() - self.screen.get_height() // 13
+
+        self.debug = load_image("debug.png", (self.button_dimensions))
+        self.pause = load_image("pause.png", (self.button_dimensions))
+        self.reset = load_image("reset.png", (self.button_dimensions))
+
+        self.debug_button_hb = pygame.Rect(0, self.button_height, self.button_dimensions[0], self.button_dimensions[1])
+        self.pause_button_hb = pygame.Rect(self.button_dimensions[0], self.button_height, self.button_dimensions[0], self.button_dimensions[1])
+        self.reset_button_hb = pygame.Rect(self.button_dimensions[0] * 2, self.button_height, self.button_dimensions[0], self.button_dimensions[1])
+
+        self.font = pygame.font.SysFont(None, FONT_SIZE)
 
         self.empty = pygame.Surface((self.tile_w, int(self.row_h)), pygame.SRCALPHA)
 
@@ -97,7 +114,9 @@ class Renderer:
 
     def screen_to_tile(self, screen_pos: tuple):
         """Return the (x, y) tile under a screen position, or None if off the map."""
-        x = int(screen_pos[0] // self.tile_w)
+        if screen_pos[0] < self.map_x_offset:
+            return None
+        x = int((screen_pos[0] - self.map_x_offset) // self.tile_w)
         if not 0 <= x < self.map_width:
             return None
         if self.terrain is None:
@@ -113,7 +132,7 @@ class Renderer:
     def tile_center(self, pos: tuple, terrain) -> tuple:
         """Screen position for the middle of a tile's top face."""
         x, _ = pos
-        return (int((x + 0.5) * self.tile_w), int(self.tile_top(pos, terrain) + self.row_h / 2))
+        return (int(self.map_x_offset + (x + 0.5) * self.tile_w), int(self.tile_top(pos, terrain) + self.row_h / 2))
 
     # --- Animation ---
 
@@ -137,7 +156,13 @@ class Renderer:
         self._draw_fov(sim.mission.last_fov, sim.terrain)
         self._draw_objects(sim.mission, sim.terrain)
         self._draw_drone(sim.drone, sim.terrain)
-        self._draw_status(sim.status())
+        
+        self._draw_sidebar()
+        self._draw_buttons()
+
+        # Values are for mission status, location, % map searched, and speed.
+        self._draw_status(sim.status()[0], sim.status()[1], sim.status()[2], sim.status()[3])
+
         if self.view_modes[2]:
             self._draw_blank_tile(sim.targets,sim.terrain,QUEUED_TARGET_COLOR)
             if sim.current_target is not None:
@@ -234,7 +259,7 @@ class Renderer:
         for y in range(terrain.height):
             for x in range(terrain.width):
                 code = terrain.terrain[y][x]
-                left = x * self.tile_w
+                left = self.map_x_offset + x * self.tile_w
                 top = self.tile_top((x, y), terrain)
 
                 if code == TREE:
@@ -243,8 +268,13 @@ class Renderer:
                     self.screen.blit(self._height_overlaw(self.tree, terrain.elevation[y][x])
                                     if self.view_modes[0] else self.tree, (left, top))
                 elif code == MOUNTAIN:
-                    self.screen.blit(self._height_overlaw(self.mountain, terrain.elevation[y][x])
-                                    if self.view_modes[0] else self.mountain, (left, top))
+                    if terrain.elevation[y][x] > (config.MAX_ELEVATION-config.MIN_ELEVATION) * 0.95 + config.MIN_ELEVATION:
+                        self.screen.blit(self._height_overlaw(self.mountain_top, terrain.elevation[y][x])
+                            if self.view_modes[0] else self.mountain_top, (left, top))
+                    else:
+
+                        self.screen.blit(self._height_overlaw(self.mountain, terrain.elevation[y][x])
+                                        if self.view_modes[0] else self.mountain, (left, top))
                 elif code == BIG_MOUNTAIN:
                     self.screen.blit(self.big_mountain, (left, top - self.tile_h / 4))
                 elif code == BIG_MOUNTAIN_PART:
@@ -270,7 +300,7 @@ class Renderer:
             return
 
         for (x, y) in cells:
-            self.screen.blit(self.fov_tile, (x * self.tile_w, self.tile_top((x, y), terrain)))
+            self.screen.blit(self.fov_tile, (self.map_x_offset + x * self.tile_w, self.tile_top((x, y), terrain)))
 
     def _draw_blank_tile(self, cells, terrain,color):
         """Shade the tiles in the drone's current view cone."""
@@ -280,7 +310,8 @@ class Renderer:
         t.fill(color)
         # print(cells)
         for (x, y) in cells:
-            self.screen.blit(t, (x * self.tile_w, (self.row_h*0.5)+self.tile_top((x, y), terrain)))
+            # NEEDS map_x_offset
+            self.screen.blit(t, (self.map_x_offset + (x * self.tile_w), (self.row_h*0.5)+self.tile_top((x, y), terrain)))
 
     def _draw_objects(self, mission, terrain):
         """
@@ -294,7 +325,7 @@ class Renderer:
             known = mission.known.get(pos)
 
             if known is None:
-                if SHOW_HIDDEN_OBJECTS:
+                if self.show_hidden_objects:
                     pygame.draw.circle(self.screen, OBJECT_COLORS[obj_type], center, 5, 1)
             elif known == "UNKNOWN":
                 pygame.draw.circle(self.screen, UNKNOWN_COLOR, center, 7)
@@ -306,8 +337,23 @@ class Renderer:
 
     def _draw_drone(self, drone, terrain):
         x, _ = drone.pos
-        self.screen.blit(self.drone, ((x + 0.25) * self.tile_w, self.tile_top(drone.pos, terrain)))
+        self.screen.blit(self.drone, (self.map_x_offset + (x + 0.25) * self.tile_w, self.tile_top(drone.pos, terrain)))
 
-    def _draw_status(self, text: str):
-        label = self.font.render(text, True, TEXT_COLOR)
-        self.screen.blit(label, (10, 10))
+    def _draw_status(self, curr_state: str, curr_location: str, percent_map_searched: str, speed: str):
+        self.screen.blit(self.font.render(curr_state, True, TEXT_COLOR), (40, 40))
+        self.screen.blit(self.font.render(curr_location, True, TEXT_COLOR), (40, 60))
+        self.screen.blit(self.font.render(percent_map_searched, True, TEXT_COLOR), (40, 80))
+        self.screen.blit(self.font.render(speed, True, TEXT_COLOR), (40, 100))
+
+    def _draw_buttons(self):
+        self.screen.blit(self.debug, (0, self.button_height))
+        self.screen.blit(self.pause, (self.button_dimensions[0], self.button_height))
+        self.screen.blit(self.reset, (self.button_dimensions[0] * 2, self.button_height))
+
+    def _draw_sidebar(self):
+        pygame.draw.rect(self.screen, (0, 0, 0), pygame.Rect(25, 25, 200, self.screen.get_height() - self.button_dimensions[1]))
+        pygame.draw.rect(self.screen, (255, 255, 255), pygame.Rect(35, 35, 180, self.screen.get_height() - self.button_dimensions[1] - 20))
+        
+    def toggle_debug(self):
+        self.show_hidden_objects = not (self.show_hidden_objects)
+    
