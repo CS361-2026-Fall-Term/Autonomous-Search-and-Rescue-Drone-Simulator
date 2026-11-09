@@ -61,7 +61,7 @@ class Simulation:
         """
         self.terrain.clear(self.drone.pos)   # drone never starts on a mountain
         self.drone.route = None
-        self.targets = None
+        self.targets = []
         self.current_target = None
         self.coverage_done = False
 
@@ -94,7 +94,8 @@ class Simulation:
             self.targets.append(self.current_target)
         self.current_target = tiles[0]
         if len(tiles) > 1:
-            self.targets += tiles[1:]
+            tiles = [i for i in tiles[1:] if i is not None]
+            self.targets += tiles
         self.send_drone(self.current_target)
         # print(self.targets)
 
