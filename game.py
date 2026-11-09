@@ -10,7 +10,6 @@ Run with:  python game.py
 """
 
 import os
-
 import pygame
 
 from config import (SCREEN_WIDTH, SCREEN_HEIGHT, SIDEBAR_WIDTH, FPS, WINDOW_TITLE,
@@ -45,6 +44,7 @@ class Game:
                     self.running = False
                 elif event.key == pygame.K_SPACE:
                     self.sim.regenerate()
+                    self.get_lkp()
                 elif event.key == pygame.K_1:
                     self.renderer.view_modes[0] = not self.renderer.view_modes[0]
                 elif event.key == pygame.K_2:
@@ -94,10 +94,32 @@ class Game:
                     self.select_end = None
 
 
+    def get_lkp(self):
+        still_checking = True
+        while still_checking:
+            dt = min(self.clock.tick(FPS) / 1000, MAX_FRAME_DT)
+            
+            self.renderer.update(dt, pygame.mouse.get_pos())
+            self.renderer.draw(self.sim,self.selecting, self.select_end,True)
+            for event in pygame.event.get():
+                if event.type == pygame.MOUSEBUTTONDOWN:
+                    if event.button == 1:
+                        tile = self.renderer.screen_to_tile(event.pos)
+                        if tile is not None:
+                            self.sim.push_target([tile])
+                            still_checking = False
+                elif event.type == pygame.QUIT:
+                    self.running = False
+                    return
+            pygame.display.flip()
+            
+        
 
+        
             
 
-    def run(self):
+    def main(self):
+        self.get_lkp()
         while self.running:
             # dt is seconds since the last frame, so movement doesn't depend on frame rate.
             dt = min(self.clock.tick(FPS) / 1000, MAX_FRAME_DT)
@@ -112,4 +134,5 @@ class Game:
 
 
 if __name__ == "__main__":
-    Game().run()
+    Game().main()
+

@@ -8,13 +8,13 @@ straight to Mission and the target identification functions.
 
 import random
 import math
-
+import config
 from grid import Grid
-from target_identifier import EMPTY, TREE, MOUNTAIN, BLOCKING_TILES
+from target_identifier import EMPTY, TREE, MOUNTAIN, BLOCKING_TILES,WATER,SAND
 
 # Relative odds of each terrain type when generating a random map.
-TERRAIN_WEIGHTS = {EMPTY: 2, TREE: 1, MOUNTAIN: 1}
-ELEVATION_RANGE = (-30, 50)   # small per-tile height jitter, in pixels
+TERRAIN_WEIGHTS = {EMPTY: 2, TREE: 1}
+ELEVATION_RANGE = (config.MIN_ELEVATION, config.MAX_ELEVATION)   # small per-tile height jitter, in pixels
 CONTOUR_ELEVATIONS = {0, 20, 40, 60}
 
 
@@ -33,8 +33,7 @@ class TerrainMap:
     def generate_elevation(self):
         elevation = [[0.0 for _ in range(self.width)]
                     for _ in range(self.height)]
-
-
+        
         num_hills = max(2, (self.width * self.height) // 50)
 
         for _ in range(num_hills):
@@ -84,6 +83,17 @@ class TerrainMap:
         self.elevation = self.generate_elevation()
         self.terrain = [self.rng.choices(codes, weights, k=self.width)
                         for _ in range(self.height)]
+        T_RANGE = ELEVATION_RANGE[1]-ELEVATION_RANGE[0]
+        T_MIN = ELEVATION_RANGE[0]
+        for i in range(self.height):
+            for j in range(self.width):
+                if self.elevation[i][j] <= T_RANGE * 0.2 + T_MIN:
+                    self.terrain[i][j] = WATER
+                elif self.elevation[i][j] <= T_RANGE * 0.25 + T_MIN:
+                    self.terrain[i][j] = SAND
+                elif self.elevation[i][j] >= T_RANGE * 0.7 + T_MIN:
+                    self.terrain[i][j] = MOUNTAIN
+                  
         # Contour lines are a separate layer, so they never change the terrain.
         self.contours = [[any(abs(self.elevation[y][x] - level) < 2
                               for level in CONTOUR_ELEVATIONS)

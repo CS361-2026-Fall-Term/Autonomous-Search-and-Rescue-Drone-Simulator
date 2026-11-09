@@ -15,3 +15,7 @@ SCREEN_HEIGHT = 800
 SIDEBAR_WIDTH = 250
 FPS = 60
 WINDOW_TITLE = "Bear Grylls Bot"
+
+# --- Tile-wiggle ---
+MAX_ELEVATION = 70
+MIN_ELEVATION = -40
