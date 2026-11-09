@@ -44,6 +44,7 @@ class Simulation:
         self.log = log
         self.targets = []
         self.current_target = None
+        self.paused = False   # set by the pause button in game.py
 
         self.grid = None
         self.mission = None
@@ -139,9 +140,11 @@ class Simulation:
             self.log(f"Drone got stuck on the way to {route.goal}.")
             self._handle_action(self._route_failed())
 
-    def status(self) -> str:
+    def status(self) -> tuple:
         # Side note: is speed really necessary?
-        return (self.mission.status()[0], (f'Position: {str(self.drone.pos)}'), f'% Map searched: {self.mission.status()[1]}', 'Speed: 4 tiles/s')
+        text, percent = self.mission.status()
+        speed = self.speed if self.drone.moving and not self.paused else 0
+        return (text, f'Position: {self.drone.pos}', f'% Map searched: {percent}', f'Speed: {speed:g} tiles/s')
 
     # --- Internal helpers ---
 
