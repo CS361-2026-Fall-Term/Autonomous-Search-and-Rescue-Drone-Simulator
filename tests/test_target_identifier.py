@@ -4,6 +4,7 @@ from target_identifier import (
     EMPTY, TREE, MOUNTAIN, BIG_MOUNTAIN, BIG_MOUNTAIN_PART,
     heading_from_move,
     heading_toward,
+    smoothed_heading,
     inspect,
     find_person,
     place_objects,
@@ -80,7 +81,7 @@ def test_non_square_grid_bounds():
 
 def test_invalid_heading():
     with pytest.raises(ValueError):
-        get_fov_cells((2, 2), "NE", (5, 5))
+        get_fov_cells((2, 2), "UP", (5, 5))
 
 
 # --- Path (no diagonals) ---
@@ -256,26 +257,19 @@ def test_heading_no_move_keeps_last():
     assert heading_from_move((2, 2), (2, 2), "E") == "E"
 
 
-def test_heading_diagonal_keeps_last_if_it_matches():
-    # Moving down-right while already facing E: keep E
-    assert heading_from_move((2, 2), (3, 3), "E") == "E"
-    # Moving down-right while already facing S: keep S
-    assert heading_from_move((2, 2), (3, 3), "S") == "S"
-
-
-def test_heading_diagonal_picks_vertical_otherwise():
-    # Moving down-right while facing N: switch to S
-    assert heading_from_move((2, 2), (3, 3), "N") == "S"
-    # Moving up-left while facing E: switch to N
-    assert heading_from_move((2, 2), (1, 1), "E") == "N"
+def test_heading_diagonal_moves():
+    assert heading_from_move((2, 2), (3, 3), "N") == "SE"
+    assert heading_from_move((2, 2), (1, 3), "N") == "SW"
+    assert heading_from_move((2, 2), (1, 1), "S") == "NW"
+    assert heading_from_move((2, 2), (3, 1), "S") == "NE"
 
 
 def test_scan_works_after_diagonal_move():
     grid = make_empty_grid()
     heading = heading_from_move((1, 0), (2, 1), "N")
-    assert heading == "S"
-    detections = scan(grid, {(2, 3): "PERSON"}, (2, 1), heading)
-    assert detections == [((2, 3), "PERSON", 100)]
+    assert heading == "SE"
+    detections = scan(grid, {(4, 3): "PERSON"}, (2, 1), heading)
+    assert detections == [((4, 3), "PERSON", 100)]
 
 
 # --- Environment compatibility ---
@@ -335,9 +329,12 @@ def test_place_objects_too_many_raises():
 def test_heading_toward():
     assert heading_toward((2, 2), (2, 0)) == "N"
     assert heading_toward((2, 2), (2, 4)) == "S"
-    assert heading_toward((2, 2), (4, 3)) == "E"
     assert heading_toward((2, 2), (0, 2)) == "W"
-    assert heading_toward((2, 2), (3, 3)) == "S"   # tie goes to N/S
+    assert heading_toward((2, 2), (5, 3)) == "E"    # mostly east
+    assert heading_toward((2, 2), (3, 3)) == "SE"   # exactly diagonal
+    assert heading_toward((2, 2), (4, 3)) == "SE"   # closer to SE than to E
+    assert heading_toward((2, 2), (0, 0)) == "NW"
+    assert heading_toward((2, 2), (2, 2)) == "S"    # own tile
 
 
 def test_inspect_from_above_always_identifies():
@@ -360,3 +357,134 @@ def test_inspect_through_tree_is_unknown():
 def test_inspect_empty_tile_returns_none():
     grid = make_empty_grid()
     assert inspect(grid, {}, (2, 2), (2, 3)) is None
+
+# --- Diagonal FOV ---
+
+def test_southeast_cone_shape():
+    cells = get_fov_cells((0, 0), "SE", (10, 10), depth=3, half_width=1)
+    assert set(cells) == {
+        (1, 1),
+        (2, 1), (1, 2), (2, 2),
+        (3, 2), (2, 3), (3, 3),
+    }
+
+
+def test_each_diagonal_points_its_own_way():
+    expected_first = {"NE": (6, 4), "SE": (6, 6), "SW": (4, 6), "NW": (4, 4)}
+    for heading, first in expected_first.items():
+        cells = get_fov_cells((5, 5), heading, (11, 11))
+        assert cells[0] == first          # nearest cell is one diagonal step away
+        dx = first[0] - 5
+        dy = first[1] - 5
+        for (x, y) in cells:              # every cell is on the heading's side
+            assert (x - 5) * dx > 0 and (y - 5) * dy > 0
+
+
+def test_diagonal_and_straight_cones_are_the_same_size():
+    for heading in ("N", "NE", "E", "SE", "S", "SW", "W", "NW"):
+        assert len(get_fov_cells((10, 10), heading, (21, 21))) == 19
+
+
+def test_diagonal_cone_clipped_at_edges():
+    assert get_fov_cells((0, 0), "NW", (5, 5)) == []
+    cells = get_fov_cells((4, 0), "SE", (5, 5))
+    assert cells == []                    # the east edge cuts off the whole cone
+    cells = get_fov_cells((3, 3), "SE", (5, 5), depth=3, half_width=1)
+    assert set(cells) == {(4, 4)}
+
+
+def test_cardinal_cones_unchanged():
+    # Same shape as before diagonal headings were added
+    cells = get_fov_cells((2, 0), "S", (5, 5), depth=3, half_width=2)
+    assert set(cells) == {
+        (2, 1),
+        (1, 2), (2, 2), (3, 2),
+        (0, 3), (1, 3), (2, 3), (3, 3), (4, 3),
+    }
+
+
+def test_diagonal_path_steps_diagonally_then_straight():
+    assert get_path_cells((0, 0), "SE", (3, 3)) == [(1, 1), (2, 2)]
+    assert get_path_cells((0, 0), "SE", (3, 1)) == [(1, 1), (2, 1)]
+    assert get_path_cells((4, 4), "NW", (1, 2)) == [(3, 3), (2, 2)]
+
+
+def test_tree_halves_diagonal_visibility():
+    grid = make_empty_grid()
+    grid[1][1] = TREE
+    assert get_visibility(grid, (0, 0), (3, 3), "SE") == 50
+
+
+def test_mountain_blocks_diagonal_visibility():
+    grid = make_empty_grid()
+    grid[2][2] = MOUNTAIN
+    assert get_visibility(grid, (0, 0), (3, 3), "SE") == 0
+    assert get_visibility(grid, (0, 0), (2, 1), "SE") == 100   # off the blocked line
+
+
+def test_scan_through_diagonal_trees():
+    grid = make_empty_grid()
+    grid[1][1] = TREE
+    detections = scan(grid, {(2, 2): "ANIMAL", (3, 2): "ROCK"}, (0, 0), "SE")
+    assert set(detections) == {((2, 2), "UNKNOWN", 50), ((3, 2), "UNKNOWN", 50)}
+
+
+def test_inspect_diagonal_neighbor():
+    grid = make_empty_grid()
+    assert inspect(grid, {(3, 3): "PERSON"}, (2, 2), (3, 3)) == "PERSON"
+
+
+# --- Smoothed heading ---
+
+def test_smoothed_heading_first_move_uses_the_move():
+    assert smoothed_heading(None, (1, 1), "N") == "SE"
+    assert smoothed_heading(None, (1, 0), "N") == "E"
+
+
+def test_smoothed_heading_steady_on_zigzag():
+    # E, SE, E, SE ... keeps facing SE instead of flipping every step
+    steps = [(1, 0), (1, 1), (1, 0), (1, 1), (1, 0)]
+    heading, last = "S", None
+    seen = []
+    for step in steps:
+        heading = smoothed_heading(last, step, heading)
+        last = step
+        seen.append(heading)
+    assert seen[1:] == ["SE"] * 4
+
+
+def test_smoothed_heading_straight_line_unchanged():
+    assert smoothed_heading((1, 0), (1, 0), "N") == "E"
+    assert smoothed_heading((1, 1), (1, 1), "N") == "SE"
+
+
+def test_smoothed_heading_turn_passes_through_diagonal():
+    assert smoothed_heading((1, 0), (0, -1), "E") == "NE"   # E then N
+
+
+def test_smoothed_heading_reversal_and_no_move():
+    assert smoothed_heading((1, 0), (-1, 0), "E") == "W"    # turned around
+    assert smoothed_heading((1, 0), (0, 0), "E") == "E"     # did not move
+
+
+# --- Looking straight down ---
+
+def test_scan_identifies_object_directly_below():
+    grid = make_empty_grid()
+    detections = scan(grid, {(2, 2): "PERSON"}, (2, 2), "N")
+    assert detections == [((2, 2), "PERSON", 100)]
+
+
+def test_object_below_identified_even_under_a_tree():
+    grid = make_empty_grid()
+    grid[2][2] = TREE
+    detections = scan(grid, {(2, 2): "ANIMAL"}, (2, 2), "SE")
+    assert detections == [((2, 2), "ANIMAL", 100)]
+
+
+def test_scan_reports_below_and_cone_together():
+    grid = make_empty_grid()
+    objects = {(2, 0): "ROCK", (2, 2): "ANIMAL"}
+    detections = scan(grid, objects, (2, 0), "S")
+    assert set(detections) == {((2, 0), "ROCK", 100), ((2, 2), "ANIMAL", 100)}
+    
