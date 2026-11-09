@@ -285,7 +285,7 @@ class Renderer:
         # print(cells)
         for (x, y) in cells:
             # NEEDS map_x_offset
-            self.screen.blit(t, (self.max_x_offset + (x * self.tile_w), (self.row_h*0.5)+self.tile_top((x, y), terrain)))
+            self.screen.blit(t, (self.map_x_offset + (x * self.tile_w), (self.row_h*0.5)+self.tile_top((x, y), terrain)))
 
     def _draw_objects(self, mission, terrain):
         """
