@@ -188,6 +188,7 @@ class Simulation:
 
             if kind == "found":
                 self.drone.route = None
+                self.clear_targets()   # stop the search; queued targets are no longer needed
                 self.log(f"PERSON FOUND at {action[1]}")
                 return
 
