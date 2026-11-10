@@ -320,7 +320,7 @@ class Renderer:
         t = self.empty
         t.fill(color)
         for (x, y) in cells:
-            self.screen.blit(t, (self.map_x_offset + x * self.tile_w, self.tile_top((x, y), terrain)))
+            self.screen.blit(t, (self.map_x_offset + x * self.tile_w, (self.row_h*0.5)+self.tile_top((x, y), terrain)))
 
     def _draw_objects(self, mission, terrain):
         """
