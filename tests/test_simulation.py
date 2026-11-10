@@ -1,5 +1,5 @@
 from simulation import Simulation
-from target_identifier import EMPTY, TREE, MOUNTAIN
+from target_identifier import EMPTY, TREE, MOUNTAIN, WATER, SAND, get_fov_cells
 from world import TerrainMap
 
 
@@ -109,7 +109,7 @@ def test_regenerate_starts_a_new_mission():
 
 def test_randomize_only_uses_terrain_codes():
     terrain = TerrainMap(20, 16, seed=1)
-    allowed = {EMPTY, TREE, MOUNTAIN}
+    allowed = {EMPTY, TREE, MOUNTAIN, WATER, SAND}
     assert all(code in allowed for row in terrain.terrain for code in row)
     assert len(terrain.contours) == 16 and len(terrain.contours[0]) == 20
 
@@ -174,4 +174,69 @@ def test_no_object_is_investigated_twice(monkeypatch):
     assert started, "the test maps should produce some unknown objects"
     for poi, count in started.items():
         assert count - resumed[poi] <= 1
-    
+
+
+def test_flat_one_tile_map_does_not_crash():
+    terrain = TerrainMap(1, 1, seed=0)
+    assert len(terrain.elevation) == 1 and len(terrain.elevation[0]) == 1
+
+
+# --- Operator target queue ---
+
+def test_area_targets_are_visited_in_order():
+    sim = make_sim()
+    sim.push_target([(1, 0), (2, 0), (3, 0)])
+    assert sim.current_target == (1, 0)
+    assert sim.targets == [(2, 0), (3, 0)]
+    run_for(sim, 0.5)                                 # reach (1, 0)
+    run_for(sim, 1 / 64)                              # idle frame picks the next target
+    assert sim.current_target == (2, 0)
+
+
+def test_new_selection_goes_before_interrupted_target():
+    sim = make_sim()
+    sim.push_target([(6, 6)])
+    sim.push_target([(1, 0), (2, 0)])
+    assert sim.current_target == (1, 0)
+    assert sim.targets == [(2, 0), (6, 6)]
+
+
+# --- Reset button ---
+
+def test_reset_resumes_interrupted_investigation():
+    terrain = [[EMPTY] * 7 for _ in range(7)]
+    terrain[1][0] = terrain[2][0] = TREE             # person stays unclear for the first step
+    sim = make_sim(terrain, objects={(0, 3): "PERSON"})
+    sim.update(0.5)                                  # one step toward the POI
+    assert sim.drone.pos != (0, 0)
+    assert sim.mission.found is None and sim.mission.current_poi == (0, 3)
+
+    sim.reset_drone_pos()
+    assert sim.drone.pos == (0, 0)
+    assert sim.mission.current_poi == (0, 3)         # still investigating, not frozen
+    assert sim.drone.moving
+    run_for(sim, 5.0)
+    assert sim.mission.found == (0, 3)
+
+
+def test_reset_clears_targets_and_moves_view_cone():
+    sim = make_sim()
+    sim.push_target([(6, 6), (5, 6)])
+    run_for(sim, 1.0)
+    sim.reset_drone_pos()
+    assert sim.targets == [] and sim.current_target is None
+    assert sim.mission.last_fov == get_fov_cells((0, 0), sim.mission.heading, (7, 7))
+
+
+# --- Autonomous search ---
+
+def test_unreachable_tiles_are_not_counted_as_searched():
+    terrain = [[EMPTY] * 7 for _ in range(7)]
+    for y in range(7):
+        terrain[y][3] = MOUNTAIN                     # wall off the right side
+    sim = make_sim(terrain)
+    run_for(sim, 60.0, dt=1 / 16)
+    assert sim.coverage_done
+    hidden = {(x, y) for x in range(4, 7) for y in range(7)}
+    assert not hidden & sim.mission.searched
+

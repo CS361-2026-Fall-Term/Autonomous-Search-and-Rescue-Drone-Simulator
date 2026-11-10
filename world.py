@@ -14,7 +14,7 @@ from target_identifier import EMPTY, TREE, MOUNTAIN, BLOCKING_TILES,WATER,SAND
 
 # Relative odds of each terrain type when generating a random map.
 TERRAIN_WEIGHTS = {EMPTY: 2, TREE: 1}
-ELEVATION_RANGE = (config.MIN_ELEVATION, config.MAX_ELEVATION)   # small per-tile height jitter, in pixels
+ELEVATION_RANGE = (config.MIN_ELEVATION, config.MAX_ELEVATION)   # tile height offset, in pixels
 CONTOUR_ELEVATIONS = {0, 20, 40, 60}
 
 
@@ -62,6 +62,8 @@ class TerrainMap:
         # Normalize to desired elevation range
         min_elev = min(map(min, elevation))
         max_elev = max(map(max, elevation))
+        if max_elev == min_elev:   # flat map (e.g. a single tile): avoid dividing by zero
+            max_elev = min_elev + 1
 
         for y in range(self.height):
             for x in range(self.width):
