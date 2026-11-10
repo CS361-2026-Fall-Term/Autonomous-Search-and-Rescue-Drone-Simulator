@@ -39,6 +39,7 @@ class Simulation:
         """
         self.rng = random.Random(seed)
         self.terrain = TerrainMap(width, height, seed=self.rng.randrange(2**32))
+        self.start = start
         self.drone = Drone(start)
         self.speed = speed
         self.log = log
@@ -64,6 +65,7 @@ class Simulation:
         self.targets = []
         self.current_target = None
         self.coverage_done = False
+        self.unreachable = set()   # tiles autonomous search could not reach
 
         self.grid = self.terrain.to_nav_grid()
         if objects is None:
@@ -77,9 +79,8 @@ class Simulation:
     def regenerate(self):
         """Generate a new random map and start a new mission on it."""
         self.terrain.randomize()
-        self.reset_drone_pos()
+        self.drone.pos = self.start
         self.new_mission()
-        
 
     # --- Operator input ---
 
@@ -88,16 +89,18 @@ class Simulation:
         self.targets = []
         self.current_target = None
 
-    def push_target(self,tiles: list[tuple]):
-        # print('trying',tiles)
-        if self.current_target:
-            self.targets.append(self.current_target)
+    def push_target(self, tiles: list[tuple]):
+        """
+        Operator picked one tile or an area. The new tiles are visited first, in
+        order, then the interrupted target, then the rest of the backlog.
+        """
+        tiles = [t for t in tiles if t is not None]
+        if not tiles:
+            return
+        interrupted = [self.current_target] if self.current_target is not None else []
+        self.targets = tiles[1:] + interrupted + self.targets
         self.current_target = tiles[0]
-        if len(tiles) > 1:
-            tiles = [i for i in tiles[1:] if i is not None]
-            self.targets += tiles
         self.send_drone(self.current_target)
-        # print(self.targets)
 
 
     def send_drone(self, tile: tuple):
@@ -107,14 +110,16 @@ class Simulation:
         self.log(f"Destination selected: {tile}")
         self.mission.operator_go(tile)
         if not self._fly_to(tile):
+            self.log(f"{tile} is unreachable on this map. Try a different destination.")
             self._handle_action(self.mission.operator_failed())
         elif not self.drone.moving:   # picked the drone's own tile
             self._handle_action(self.mission.on_arrival(self.drone.pos))
 
 
     def _next_target(self)->bool:
-        if not self.targets: return False
-        self.current_target = self.targets.pop()
+        if not self.targets:
+            return False
+        self.current_target = self.targets.pop(0)
         self.send_drone(self.current_target)
         return True
     # --- Per-frame update ---
@@ -129,7 +134,6 @@ class Simulation:
             return
 
         for cell in route.update(dt):
-            self.log(f"Entered {cell}, nav cell = {self.grid.grid[cell[1]][cell[0]]}")
             prev, self.drone.pos = self.drone.pos, cell
             self._handle_action(self.mission.on_move(prev, cell))
             if self.drone.route is not route:   # the mission redirected or stopped the drone
@@ -161,7 +165,6 @@ class Simulation:
         rover = Rover(self.grid, self.drone.pos, tile,
                       sensor_radius=DRONE_SENSOR_RADIUS, speed=self.speed)
         if not rover.is_goal_reachable():
-            self.log(f"{tile} is unreachable on this map. Try a different destination.")
             return False
 
         self.drone.route = rover
@@ -174,13 +177,15 @@ class Simulation:
                 or m.operator_target is not None or m.current_poi is not None):
             return
 
-        for tile in m.search_candidates(self.drone.pos)[:10]:
+        # Try a few candidates per frame; the rest get their turn next frame.
+        candidates = [t for t in m.search_candidates(self.drone.pos) if t not in self.unreachable]
+        for tile in candidates[:10]:
             if self._fly_to(tile):
-                self.log(f"Exploring toward {tile}, nav cell = {self.grid.grid[tile[1]][tile[0]]}")
+                self.log(f"Exploring toward {tile}")
                 return
-            m.searched.add(tile)   # unreachable, so don't try it again
+            self.unreachable.add(tile)   # don't try it again, but don't count it as searched
 
-        if not m.search_candidates(self.drone.pos):
+        if len(candidates) <= 10:
             self.coverage_done = True
             self.log("Search area fully covered.")
 
@@ -221,6 +226,9 @@ class Simulation:
             return
 
     def reset_drone_pos(self):
-        self.drone.pos = (0, 0)
+        """Put the drone back on its start tile, drop operator targets, and resume the search."""
+        self.drone.pos = self.start
         self.drone.route = None
-        self.mission.cancel_operator_command()
+        self.clear_targets()
+        self.mission.interrupt()
+        self._handle_action(self.mission.look(self.drone.pos))

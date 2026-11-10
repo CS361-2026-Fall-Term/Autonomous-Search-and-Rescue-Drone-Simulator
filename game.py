@@ -2,9 +2,12 @@
 Pygame front end for the search-and-rescue simulation.
 
 Controls:
-    Left click  send the drone to a tile
-    Space       generate a new map and start a new mission
-    Esc         quit
+    Left click          send the drone to a tile
+    Right click + drag  queue every tile in an area
+    P                   clear queued targets
+    1 / 2 / 3 / 4       toggle view layers
+    Space               generate a new map and start a new mission
+    Esc                 quit
 
 Run with:  python game.py
 """
@@ -81,7 +84,7 @@ class Game:
                     if tile is not None:
                         self.select_end = self.renderer.screen_to_tile(event.pos)
                       
-            elif event.type == pygame.MOUSEBUTTONUP:
+            elif event.type == pygame.MOUSEBUTTONUP and event.button == 3:
                 if self.selecting is not None:
                     (sx,sy) = self.selecting
                     (ex,ey) = self.select_end
@@ -108,7 +111,8 @@ class Game:
                         if tile is not None:
                             self.sim.push_target([tile])
                             still_checking = False
-                elif event.type == pygame.QUIT:
+                elif event.type == pygame.QUIT or (event.type == pygame.KEYDOWN
+                                                   and event.key == pygame.K_ESCAPE):
                     self.running = False
                     return
             pygame.display.flip()
