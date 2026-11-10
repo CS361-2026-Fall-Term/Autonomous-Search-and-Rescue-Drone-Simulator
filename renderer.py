@@ -89,6 +89,7 @@ class Renderer:
 
         self.debug = load_image("debug.png", (self.button_dimensions))
         self.pause = load_image("pause.png", (self.button_dimensions))
+        self.resume = load_image("resume.png", (self.button_dimensions))
         self.reset = load_image("reset.png", (self.button_dimensions))
 
         self.debug_button_hb = pygame.Rect(0, self.button_height, self.button_dimensions[0], self.button_dimensions[1])
@@ -104,6 +105,8 @@ class Renderer:
 
         self.select_tile = pygame.Surface((self.tile_w, int(self.row_h)), pygame.SRCALPHA)
         self.select_tile.fill(SELECT_COLOR)
+
+        self._tint_cache = {}   # (id(image), elevation) -> tinted copy of image
 
     # --- Coordinates ---
 
@@ -158,11 +161,11 @@ class Renderer:
         self._draw_drone(sim.drone, sim.terrain)
         
         self._draw_sidebar()
-        self._draw_buttons()
+        self._draw_buttons(sim.paused)
 
         # Values are for mission status, location, % map searched, and speed.
         if not lkp:
-            self._draw_status(sim.status()[0], sim.status()[1], sim.status()[2], sim.status()[3])
+            self._draw_status(*sim.status())
         else:
             self._draw_status('Click Last Known Position',None, None, None)
 
@@ -235,7 +238,14 @@ class Renderer:
         return pygame.Color(r,g,b)
 
 
-    def _height_overlaw(self,image,elevation,sharpness=1.5):
+    def _height_overlaw(self, image, elevation, sharpness=1.5):
+        # Tinting is slow, so each (image, elevation) pair is only tinted once.
+        key = (id(image), elevation)
+        if key not in self._tint_cache:
+            self._tint_cache[key] = self._tint(image, elevation, sharpness)
+        return self._tint_cache[key]
+
+    def _tint(self, image, elevation, sharpness):
         tinted_image = image.copy()
         # filter_color = pygame.Color(0, 0, 255,intensity)
         # if elevation >= 40:
@@ -304,15 +314,13 @@ class Renderer:
             self.screen.blit(self.fov_tile, (self.map_x_offset + x * self.tile_w, self.tile_top((x, y), terrain)))
 
     def _draw_blank_tile(self, cells, terrain,color):
-        """Shade the tiles in the drone's current view cone."""
+        """Shade tiles with a see-through color, lined up with the FOV and clicks."""
         if not cells:
             return
         t = self.empty
         t.fill(color)
-        # print(cells)
         for (x, y) in cells:
-            # NEEDS map_x_offset
-            self.screen.blit(t, (self.map_x_offset + (x * self.tile_w), (self.row_h*0.5)+self.tile_top((x, y), terrain)))
+            self.screen.blit(t, (self.map_x_offset + x * self.tile_w, (self.row_h*0.5)+self.tile_top((x, y), terrain)))
 
     def _draw_objects(self, mission, terrain):
         """
@@ -346,9 +354,9 @@ class Renderer:
         self.screen.blit(self.font.render(percent_map_searched, True, TEXT_COLOR), (40, 80))
         self.screen.blit(self.font.render(speed, True, TEXT_COLOR), (40, 100))
 
-    def _draw_buttons(self):
+    def _draw_buttons(self, paused: bool):
         self.screen.blit(self.debug, (0, self.button_height))
-        self.screen.blit(self.pause, (self.button_dimensions[0], self.button_height))
+        self.screen.blit(self.resume if paused else self.pause, (self.button_dimensions[0], self.button_height))
         self.screen.blit(self.reset, (self.button_dimensions[0] * 2, self.button_height))
 
     def _draw_sidebar(self):

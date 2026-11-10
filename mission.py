@@ -166,8 +166,8 @@ class Mission:
             tiles.sort(key=lambda t: tile_score(self.probability, t, pos), reverse=True)
         return tiles
 
-    def status(self) -> str:
-        """Short text for the screen."""
+    def status(self) -> tuple:
+        """Short text for the screen and the % of the map searched."""
         if self.found is not None:
             return (f"Person found at {self.found}!", str("{:.3f}".format(self.percent_searched)))
         if self.current_poi is not None:
@@ -202,5 +202,13 @@ class Mission:
         self.operator_target = None
         return ("found", pos)
 
-    def cancel_operator_command(self):
-            self.operator_target = None
+    def interrupt(self):
+        """
+        The drone was moved without flying (e.g. reset to its start tile).
+        Drop operator orders and put the current POI back in the queue.
+        """
+        if self.current_poi is not None:
+            self.queue.insert(0, self.current_poi)
+            self.current_poi = None
+        self.operator_target = None
+        self.last_step = None
