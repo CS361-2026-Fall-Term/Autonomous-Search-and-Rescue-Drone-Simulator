@@ -257,3 +257,36 @@ def test_drone_drawn_between_tiles_mid_step():
 def test_drone_drawn_on_its_tile_when_hovering():
     sim = make_sim()
     assert sim.drone_visual() == (sim.drone.pos, sim.drone.pos, 0.0)
+
+
+
+# --- Smooth turning ---
+
+def test_drone_turns_gradually_toward_heading():
+    from motion import HEADING_ANGLES
+    from config import TURN_SPEED
+    sim = make_sim()
+    sim.coverage_done = True                   # hover in place instead of exploring
+    assert sim.drone.angle == HEADING_ANGLES["S"]
+    sim.mission.heading = "N"                  # 180 degree turn
+    turn_time = 180 / TURN_SPEED
+    run_for(sim, turn_time / 2)
+    assert sim.drone.angle not in (HEADING_ANGLES["S"], HEADING_ANGLES["N"])   # mid-turn, no snap
+    run_for(sim, turn_time)
+    assert sim.drone.angle == HEADING_ANGLES["N"]
+
+
+def test_drone_faces_direction_of_travel():
+    from motion import HEADING_ANGLES
+    sim = make_sim()
+    sim.send_drone((6, 0))                     # fly east
+    run_for(sim, 2.0)
+    assert sim.drone.angle == HEADING_ANGLES["E"]
+
+
+def test_drone_does_not_turn_without_updates():
+    sim = make_sim()
+    sim.mission.heading = "N"
+    angle = sim.drone.angle
+    sim.update(0)                              # no time passed (e.g. paused)
+    assert sim.drone.angle == angle

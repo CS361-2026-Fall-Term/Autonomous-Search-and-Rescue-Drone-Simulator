@@ -8,9 +8,9 @@ input and dt each frame, then draws its state with renderer.py.
 
 import random
 
-from config import MAP_WIDTH, MAP_HEIGHT, DRONE_SPEED, DRONE_SENSOR_RADIUS
+from config import MAP_WIDTH, MAP_HEIGHT, DRONE_SPEED, DRONE_SENSOR_RADIUS, TURN_SPEED
 from mission import Mission
-from motion import lerp_point
+from motion import lerp_point, HEADING_ANGLES, turn_toward
 from rover import Rover, SUCCESS, STUCK
 from target_identifier import place_objects
 from world import TerrainMap
@@ -20,6 +20,7 @@ class Drone:
     def __init__(self, pos: tuple):
         self.pos = pos
         self.route = None   # Rover flying the current leg, or None while hovering
+        self.angle = HEADING_ANGLES["S"]   # drawn facing, in degrees; turns smoothly toward the heading
 
     @property
     def moving(self) -> bool:
@@ -75,6 +76,7 @@ class Simulation:
         self.mission = Mission(self.terrain.terrain, objects)
         self.log(f"Objects placed: {objects}")
 
+        self.drone.angle = HEADING_ANGLES[self.mission.heading]   # new mission: face the start heading
         self._handle_action(self.mission.look(self.drone.pos))
 
     def regenerate(self):
@@ -127,6 +129,16 @@ class Simulation:
 
     def update(self, dt: float):
         """Advance the simulation by dt seconds."""
+        self._update_route(dt)
+        self._turn(dt)
+
+    def _turn(self, dt: float):
+        """Turn the drawn drone toward the mission's heading at TURN_SPEED."""
+        target = HEADING_ANGLES[self.mission.heading]
+        self.drone.angle = turn_toward(self.drone.angle, target, TURN_SPEED * dt)
+
+    def _update_route(self, dt: float):
+        """Move the drone along its route and react to each cell it enters."""
         route = self.drone.route
         if route is None:
             if not self._next_target():
