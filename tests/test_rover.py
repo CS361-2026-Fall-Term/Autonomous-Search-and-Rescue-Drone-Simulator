@@ -120,3 +120,27 @@ def test_no_next_cell_at_goal():
     rover.update(1.0)
     assert rover.next_cell is None
     assert rover.step_progress == 0.0
+
+
+# --- Equal speed in all directions ---
+
+def test_diagonal_step_takes_longer_with_diagonal_cost():
+    rover = Rover(make_grid(), (0, 0), (3, 3), speed=1.0, diagonal_cost=2 ** 0.5)
+    assert rover.update(1.0) == []           # a straight step's worth of time isn't enough
+    assert rover.update(0.42) == [(1, 1)]    # sqrt(2) = 1.414 seconds in total
+
+
+def test_straight_steps_unaffected_by_diagonal_cost():
+    rover = Rover(make_grid(), (0, 0), (3, 0), speed=1.0, diagonal_cost=2 ** 0.5)
+    assert rover.update(1.0) == [(1, 0)]
+
+
+def test_progress_accounts_for_diagonal_cost():
+    rover = Rover(make_grid(), (0, 0), (3, 3), speed=1.0, diagonal_cost=2.0)
+    rover.update(1.0)
+    assert rover.step_progress == 0.5        # halfway through a 2-unit step
+
+
+def test_default_keeps_diagonals_as_fast_as_straight():
+    rover = Rover(make_grid(), (0, 0), (3, 3), speed=1.0)
+    assert rover.update(1.0) == [(1, 1)]

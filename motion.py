@@ -4,6 +4,8 @@ Motion math for smooth drone movement. No pygame here, so it can be tested headl
 Positions are (x, y) in tiles and can be fractional between two tiles.
 """
 
+import math
+
 
 def lerp(a: float, b: float, t: float) -> float:
     """Blend from a (t = 0) to b (t = 1)."""
@@ -71,3 +73,86 @@ def turn_toward(current: float, target: float, max_step: float) -> float:
         return target % 360
     step = max_step if difference > 0 else -max_step
     return (current + step) % 360
+
+
+# --- Smooth view cone (drawing only) ---
+
+from target_identifier import DIRECTIONS
+
+# Headings in order of angle, counterclockwise from east, for blending between neighbors.
+ANGLE_ORDER = sorted(HEADING_ANGLES, key=HEADING_ANGLES.get)
+CONE_SOFTNESS = 0.5   # tiles over which the cone's edge fades from full to none
+
+
+def _cone_margin(dx: float, dy: float, heading: str, depth: int, half_width: int) -> float:
+    """
+    How far inside (positive) or outside (negative) the cone for `heading` a point is,
+    measured from the drone. Matches target_identifier.get_fov_cells exactly at
+    whole-tile positions: every scanned cell is inside, every other cell outside.
+    """
+    ux, uy = DIRECTIONS[heading]
+    if ux == 0 or uy == 0:
+        # Straight cone: rows widen by one tile per step, up to half_width.
+        forward = dx * ux + dy * uy
+        side = abs(-dx * uy + dy * ux)
+        return min(forward - 0.5 - side, half_width + 0.5 - side, depth + 0.5 - forward)
+    # Diagonal cone, in units of one diagonal step.
+    forward = (dx * ux + dy * uy) / 2
+    side = abs(-dx * uy + dy * ux) / 2
+    return min(forward - 0.5 - side, half_width / 2 + 0.25 - side, depth + 0.5 - forward - side)
+
+
+def cone_weights(pos: tuple, angle: float, grid_size: tuple,
+                 depth: int = 5, half_width: int = 2) -> dict:
+    """
+    How much of each tile the drawn view cone covers (0 to 1), for a drone drawn at
+    pos (may be between tiles) facing angle (may be between headings).
+    Between two of the 8 headings, the two cone shapes are blended.
+    """
+    width, height = grid_size
+    step = (angle % 360) / 45
+    first = int(step) % 8
+    blend = step - int(step)
+    shapes = [(ANGLE_ORDER[first], 1 - blend), (ANGLE_ORDER[(first + 1) % 8], blend)]
+
+    reach = depth + 2
+    cx, cy = round(pos[0]), round(pos[1])
+    weights = {}
+    for y in range(max(0, cy - reach), min(height, cy + reach + 1)):
+        for x in range(max(0, cx - reach), min(width, cx + reach + 1)):
+            total = 0.0
+            for heading, share in shapes:
+                if share == 0:
+                    continue
+                margin = _cone_margin(x - pos[0], y - pos[1], heading, depth, half_width)
+                total += share * max(0.0, min(1.0, 0.5 + margin / CONE_SOFTNESS))
+            if total > 0.01:
+                weights[(x, y)] = total
+    return weights
+
+
+
+# --- Cone fading (drawing only) ---
+
+CONE_FADE_IN = 0.08    # seconds: tiles entering the cone light up quickly
+CONE_FADE_OUT = 0.30   # seconds: tiles leaving the cone fade slowly, leaving a soft trail
+BEAM_FAR = 0.6        # brightness at the far end of the cone (1.0 = next to the drone)
+
+
+def fade_toward(current: float, target: float, dt: float,
+                fade_in: float = CONE_FADE_IN, fade_out: float = CONE_FADE_OUT) -> float:
+    """
+    Ease a shade from current toward target over time, never overshooting.
+    Brightening uses fade_in, dimming uses fade_out (roughly the seconds to close
+    most of the gap). Frame-rate independent: two half-frames equal one whole frame.
+    """
+    time_constant = fade_in if target > current else fade_out
+    if time_constant <= 0:
+        return target
+    return target + (current - target) * math.exp(-dt / time_constant)
+
+
+def beam_brightness(distance: float, depth: int = 5) -> float:
+    """Brightness of the cone at a distance from the drone: full nearby, BEAM_FAR at the far end."""
+    t = max(0.0, min(1.0, (distance - 1) / depth))
+    return 1 - (1 - BEAM_FAR) * t
