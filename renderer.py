@@ -108,12 +108,19 @@ class Renderer:
 
         self._tint_cache = {}   # (id(image), elevation) -> tinted copy of image
 
+        # PBI-10: we draw the map one time and save the picture here
+        self._terrain_cache = None
+        self._terrain_cache_key = None
+        self.lifted_columns = set()   # columns where the mouse is lifting a tile
+        self.fps = 0.0                # game.py puts the FPS here so we can show it
+
     # --- Coordinates ---
 
-    def tile_top(self, pos: tuple, terrain) -> float:
+    def tile_top(self, pos: tuple, terrain, use_lift: bool = True) -> float:
         """Screen y of a tile's top edge. Every layer uses this so they line up."""
         x, y = pos
-        return y * self.row_h - (terrain.elevation[y][x] if self.view_modes[1] else 0) - self.lift[y][x] + self.buffer
+        lift = self.lift[y][x] if use_lift else 0
+        return y * self.row_h - (terrain.elevation[y][x] if self.view_modes[1] else 0) - lift + self.buffer
 
     def screen_to_tile(self, screen_pos: tuple):
         """Return the (x, y) tile under a screen position, or None if off the map."""
@@ -143,19 +150,21 @@ class Renderer:
         """Advance the hover animation by dt seconds."""
         hovered = self.screen_to_tile(mouse_pos)
         step = self.hover_speed * dt
+        self.lifted_columns = set()
         for y, row in enumerate(self.lift):
             for x, lift in enumerate(row):
                 if (x, y) == hovered:
                     row[x] = min(lift + step, self.hover_max)
                 else:
                     row[x] = max(lift - step, 0.0)
+                if row[x] > 0:
+                    self.lifted_columns.add(x)
 
     # --- Drawing ---
 
     def draw(self, sim,selecting,select_end,lkp=False):
         self.terrain = sim.terrain
-        self.screen.blit(self.background, (0, 0))
-        self._draw_terrain(sim.terrain)
+        self._draw_terrain_cached(sim.terrain)
         self._draw_fov(sim.mission.last_fov, sim.terrain)
         self._draw_objects(sim.mission, sim.terrain)
         self._draw_drone(sim.drone, sim.terrain)
@@ -268,41 +277,68 @@ class Renderer:
         
         return tinted_image
 
-    def _draw_terrain(self, terrain):
+    def _draw_terrain_cached(self, terrain):
+        """Draw the map one time and reuse it. Draw it again only when something changes."""
+        # The key changes when you press Space for a new map
+        # It also changes when you press 1 or 2 to change the look
+        key = (id(terrain), id(terrain.terrain), id(terrain.elevation),
+               self.view_modes[0], self.view_modes[1])
+        if key != self._terrain_cache_key:
+            cache = pygame.Surface(self.screen.get_size()).convert()
+            cache.blit(self.background, (0, 0))
+            self._draw_terrain(terrain, cache, use_lift=False)
+            self._terrain_cache = cache
+            self._terrain_cache_key = key
+
+        self.screen.blit(self._terrain_cache, (0, 0))
+
+        # A tile goes up when the mouse is on it
+        # The saved picture does not have that so we draw that column again
+        # We also draw the column on the left because big mountains are two tiles wide
+        old_clip = self.screen.get_clip()
+        for x in self.lifted_columns:
+            strip = pygame.Rect(self.map_x_offset + x * self.tile_w, 0, self.tile_w, self.screen.get_height())
+            self.screen.set_clip(strip)
+            self.screen.blit(self.background, strip.topleft, strip)
+            self._draw_terrain(terrain, self.screen, use_lift=True, columns=(x - 1, x))
+        self.screen.set_clip(old_clip)
+
+    def _draw_terrain(self, terrain, surface, use_lift=True, columns=None):
+        cols = range(terrain.width) if columns is None else [c for c in columns if 0 <= c < terrain.width]
         for y in range(terrain.height):
-            for x in range(terrain.width):
+            for x in cols:
                 code = terrain.terrain[y][x]
                 left = self.map_x_offset + x * self.tile_w
-                top = self.tile_top((x, y), terrain)
+                top = self.tile_top((x, y), terrain, use_lift)
 
                 if code == TREE:
-                    self.screen.blit(self._height_overlaw(self.tree, terrain.elevation[y][x])
+                    surface.blit(self._height_overlaw(self.tree, terrain.elevation[y][x])
                             if self.view_modes[0] else self.tree, (left, top))
                 elif code == MOUNTAIN:
                     if terrain.elevation[y][x] > (config.MAX_ELEVATION-config.MIN_ELEVATION) * 0.95 + config.MIN_ELEVATION:
-                        self.screen.blit(self._height_overlaw(self.mountain_top, terrain.elevation[y][x])
+                        surface.blit(self._height_overlaw(self.mountain_top, terrain.elevation[y][x])
                             if self.view_modes[0] else self.mountain_top, (left, top))
                     else:
 
-                        self.screen.blit(self._height_overlaw(self.mountain, terrain.elevation[y][x])
+                        surface.blit(self._height_overlaw(self.mountain, terrain.elevation[y][x])
                                         if self.view_modes[0] else self.mountain, (left, top))
                 elif code == BIG_MOUNTAIN:
-                    self.screen.blit(self.big_mountain, (left, top - self.tile_h / 4))
+                    surface.blit(self.big_mountain, (left, top - self.tile_h / 4))
                 elif code == BIG_MOUNTAIN_PART:
                     pass   # covered by the BIG_MOUNTAIN image
                 elif code == WATER:
-                    self.screen.blit(self._height_overlaw(self.water, terrain.elevation[y][x])
+                    surface.blit(self._height_overlaw(self.water, terrain.elevation[y][x])
                                     if self.view_modes[0] else self.water, (left, top))
                 elif code == SAND:
-                    self.screen.blit(self._height_overlaw(self.sand, terrain.elevation[y][x])
+                    surface.blit(self._height_overlaw(self.sand, terrain.elevation[y][x])
                                     if self.view_modes[0] else self.sand, (left, top))
                 else:
-                    self.screen.blit(self._height_overlaw(self.base, terrain.elevation[y][x])
+                    surface.blit(self._height_overlaw(self.base, terrain.elevation[y][x])
                                     if self.view_modes[0] else self.base, (left, top))
                 
                 # if terrain.contours[y][x]:
                 #     mid = top + self.row_h / 2
-                #     pygame.draw.line(self.screen, CONTOUR_COLOR,
+                #     pygame.draw.line(surface, CONTOUR_COLOR,
                 #                      (left, mid), (left + self.tile_w, mid), 2)
 
     def _draw_fov(self, cells, terrain):
@@ -353,6 +389,7 @@ class Renderer:
         self.screen.blit(self.font.render(curr_location, True, TEXT_COLOR), (40, 60))
         self.screen.blit(self.font.render(percent_map_searched, True, TEXT_COLOR), (40, 80))
         self.screen.blit(self.font.render(speed, True, TEXT_COLOR), (40, 100))
+        self.screen.blit(self.font.render(f"FPS: {self.fps:.0f}", True, TEXT_COLOR), (40, 120))
 
     def _draw_buttons(self, paused: bool):
         self.screen.blit(self.debug, (0, self.button_height))
@@ -365,4 +402,3 @@ class Renderer:
         
     def toggle_debug(self):
         self.show_hidden_objects = not (self.show_hidden_objects)
-    
