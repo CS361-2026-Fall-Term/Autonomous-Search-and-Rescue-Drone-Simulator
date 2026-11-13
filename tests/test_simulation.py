@@ -376,3 +376,135 @@ def test_diagonal_flight_takes_longer_than_straight():
     assert diagonal.drone.pos != (3, 3)      # 3 diagonal steps need about 2.1 s
     run_for(diagonal, 0.75)
     assert diagonal.drone.pos == (3, 3)
+
+
+# --- Search boxes ---
+
+from simulation import box_tiles
+
+
+def test_box_tiles_sweep_in_lanes_along_the_longer_side():
+    wide = box_tiles((0, 0), (2, 1))
+    assert wide == [(0, 0), (1, 0), (2, 0), (2, 1), (1, 1), (0, 1)]   # rows, back and forth
+    tall = box_tiles((0, 0), (1, 2))
+    assert tall == [(0, 0), (0, 1), (0, 2), (1, 2), (1, 1), (1, 0)]   # columns, back and forth
+
+
+def test_box_tiles_start_at_the_corner_nearest_the_drone():
+    assert box_tiles((0, 0), (2, 1), start_near=(3, 2))[0] == (2, 1)
+    assert box_tiles((0, 0), (2, 1), start_near=(3, -1))[0] == (2, 0)
+    assert box_tiles((0, 0), (2, 1), start_near=(-1, 2))[0] == (0, 1)
+    assert box_tiles((0, 0), (2, 1), start_near=(-1, -1))[0] == (0, 0)
+
+
+def test_box_tiles_any_corner_order():
+    assert set(box_tiles((3, 3), (1, 1))) == set(box_tiles((1, 1), (3, 3)))
+
+
+def test_search_box_skips_tiles_already_covered():
+    sim = make_sim(width=20, height=20)
+    sim.coverage_done = True
+    covered = {(x, y) for x in range(5, 10) for y in range(5, 8)}
+    sim.mission.searched.update(covered)
+    visited = []
+    original = sim.send_drone
+    sim.send_drone = lambda tile: (visited.append(tile), original(tile))
+    sim.search_box((5, 5), (9, 9))
+    run_for(sim, 20.0)
+    assert not set(visited) & covered
+
+
+def test_search_box_needs_far_fewer_flights_than_tiles():
+    sim = make_sim(width=40, height=40)
+    sim.coverage_done = True                    # no autonomous exploring afterward
+    flights = []
+    original = sim.send_drone
+    sim.send_drone = lambda tile: (flights.append(tile), original(tile))
+    sim.search_box((15, 15), (24, 24))          # 100 tiles
+    run_for(sim, 40.0)
+    box = set(box_tiles((15, 15), (24, 24)))
+    assert box <= sim.mission.searched          # every tile still covered
+    assert len(flights) < 25                    # instead of one flight per tile
+
+
+def test_search_box_already_covered_does_nothing():
+    sim = make_sim(width=20, height=20)
+    sim.mission.searched.update(box_tiles((2, 2), (4, 4)))
+    sim.search_box((2, 2), (4, 4))
+    assert sim.targets == [] and sim.current_target is None
+
+
+def test_single_click_flies_even_to_a_covered_tile():
+    sim = make_sim()
+    sim.coverage_done = True
+    sim.mission.searched.add((4, 0))
+    sim.push_target([(4, 0)])                   # explicit operator order
+    run_for(sim, 3.0)
+    assert sim.drone.pos == (4, 0)
+
+
+def test_clearing_targets_forgets_search_boxes():
+    sim = make_sim(width=20, height=20)
+    sim.search_box((5, 5), (9, 9))
+    sim.clear_targets()
+    assert sim.area_tiles == set() and sim.targets == []
+
+
+
+def _queue_unknown(sim, pos):
+    """Pretend the drone saw an unknown object at pos and queued it for a closer look."""
+    sim.mission.objects[pos] = "ROCK"
+    sim.mission.known[pos] = "UNKNOWN"
+    sim.mission.queue.append(pos)
+
+
+def test_search_box_finished_before_investigating_elsewhere():
+    sim = make_sim(width=30, height=30)
+    sim.coverage_done = True
+    _queue_unknown(sim, (28, 2))                # far outside the box
+    box = set(box_tiles((5, 15), (14, 24)))
+    sim.search_box((5, 15), (14, 24))
+    left_early = False
+    for _ in range(64 * 60):
+        sim.update(1 / 64)
+        box_unfinished = any(t in box for t in sim.targets) or sim.current_target in box
+        if box_unfinished and sim.mission.current_poi == (28, 2):
+            left_early = True
+        if not box_unfinished:
+            break
+    assert not left_early
+    assert box <= sim.mission.searched
+    assert sim.mission.current_poi == (28, 2)   # investigated once the box is done
+
+
+def test_unreachable_box_tiles_do_not_pull_the_drone_away():
+    terrain = [[EMPTY] * 30 for _ in range(30)]
+    for y in range(15, 25):
+        terrain[y][10] = MOUNTAIN               # a wall of unreachable tiles inside the box
+    sim = make_sim(terrain=terrain, width=30, height=30)
+    sim.coverage_done = True
+    _queue_unknown(sim, (28, 2))
+    sim.search_box((5, 15), (14, 24))
+    for _ in range(64 * 5):
+        sim.update(1 / 64)
+        assert sim.mission.current_poi != (28, 2)
+
+
+def test_unknowns_inside_the_box_are_investigated_first_afterward():
+    sim = make_sim(width=30, height=30)
+    _queue_unknown(sim, (28, 2))                # outside
+    _queue_unknown(sim, (8, 18))                # inside
+    sim.area_tiles = set(box_tiles((5, 15), (14, 24)))
+    sim._finish_box()
+    assert sim.mission.current_poi == (8, 18)
+
+
+def test_queued_clicks_are_visited_before_investigations():
+    sim = make_sim(width=20, height=20)
+    sim.coverage_done = True
+    _queue_unknown(sim, (18, 18))
+    sim.push_target([(4, 0)])
+    sim.push_target([(2, 0), (6, 0)])           # visits (2, 0), then (6, 0), then (4, 0)
+    run_for(sim, 1.5)                           # (2, 0) reached
+    assert sim.mission.current_poi is None
+    assert sim.current_target in ((6, 0), (4, 0))
