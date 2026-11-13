@@ -102,11 +102,8 @@ class Rover:
         self.mode_history.append('stuck')
         return None
 
-    def step(self):
-        """Scan, replan if needed, and move one cell. Returns False if no move was made."""
-        if self.position == self.goal:
-            return False
-
+    def _sense(self) -> bool:
+        """Scan from the current cell and update the known map. Returns True if it changed."""
         obs = self.sensor.scan(self.ground_truth, *self.position)
         self.scan_history.append((self.position, obs))
 
@@ -115,6 +112,39 @@ class Rover:
             if self.known_map.grid[y][x] != val:
                 self.known_map.grid[y][x] = val
                 map_changed = True
+        return map_changed
+
+    def plan_ahead(self):
+        """
+        Scan and plan before the first move, so the next cell is known while
+        the drone is still flying toward it. Does nothing once a path exists.
+        """
+        if self.state != MOVING or self.path:
+            return
+        self._sense()
+        self.path = self._replan()
+        self.replans += 1
+
+    @property
+    def next_cell(self):
+        """The cell the rover is currently flying toward, or None."""
+        if self.state == MOVING and self.path and len(self.path) >= 2:
+            return self.path[1]
+        return None
+
+    @property
+    def step_progress(self) -> float:
+        """How far (0 to 1) the rover is through its current step."""
+        if self.next_cell is None:
+            return 0.0
+        return min(self._step_timer, 1.0)
+
+    def step(self):
+        """Scan, replan if needed, and move one cell. Returns False if no move was made."""
+        if self.position == self.goal:
+            return False
+
+        map_changed = self._sense()
 
         needs_replan = (
             not self.path
@@ -159,6 +189,7 @@ class Rover:
         if self.state != MOVING:
             return entered
 
+        self.plan_ahead()
         self._step_timer += dt * self.speed
         while self._step_timer >= 1 and self.state == MOVING:
             self._step_timer -= 1
