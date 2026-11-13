@@ -1,4 +1,5 @@
-from motion import lerp, lerp_point, HEADING_ANGLES, angle_difference, turn_toward
+from motion import (lerp, lerp_point, HEADING_ANGLES, angle_difference, turn_toward,
+                    ease_in, ease_out, ease_in_out, eased_progress)
 
 
 # --- Blending between tiles ---
@@ -41,3 +42,32 @@ def test_turn_toward_wraps_across_zero():
 
 def test_turn_toward_stops_at_target():
     assert turn_toward(80, 90, 45) == 90        # no overshoot
+
+
+# --- Speeding up and slowing down ---
+
+def test_easing_starts_at_0_and_ends_at_1():
+    for ease in (ease_in, ease_out, ease_in_out):
+        assert ease(0) == 0
+        assert ease(1) == 1
+
+
+def test_easing_never_overshoots_or_goes_backward():
+    for ease in (ease_in, ease_out, ease_in_out):
+        values = [ease(i / 100) for i in range(101)]
+        assert all(0 <= v <= 1 for v in values)
+        assert values == sorted(values)
+
+
+def test_ease_in_starts_slow_and_ease_out_ends_slow():
+    assert ease_in(0.25) < 0.25          # behind a constant-speed drone early on
+    assert ease_out(0.75) > 0.75         # ahead late on, because it is braking
+    assert ease_in(0.01) < 0.001         # nearly at rest at the very start
+
+
+def test_eased_progress_picks_the_right_curve():
+    assert eased_progress(0.5, False, False) == 0.5
+    assert eased_progress(0.5, True, False) == ease_in(0.5)
+    assert eased_progress(0.5, False, True) == ease_out(0.5)
+    assert eased_progress(0.5, True, True) == ease_in_out(0.5)
+    assert eased_progress(1.5, True, True) == 1     # clamped
