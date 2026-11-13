@@ -18,6 +18,34 @@ from target_identifier import place_objects
 from world import TerrainMap
 
 
+def box_tiles(corner_a: tuple, corner_b: tuple, start_near: tuple = None) -> list:
+    """
+    Tiles of the box between two corners, in back-and-forth lanes along its longer
+    side (like mowing a lawn), so the drone sweeps instead of jumping around.
+    If start_near is given, the sweep starts from the corner closest to it.
+    """
+    x0, x1 = sorted((corner_a[0], corner_b[0]))
+    y0, y1 = sorted((corner_a[1], corner_b[1]))
+    xs = list(range(x0, x1 + 1))
+    ys = list(range(y0, y1 + 1))
+    if start_near is not None:
+        if abs(start_near[0] - x1) < abs(start_near[0] - x0):
+            xs.reverse()
+        if abs(start_near[1] - y1) < abs(start_near[1] - y0):
+            ys.reverse()
+
+    tiles = []
+    if x1 - x0 >= y1 - y0:          # wider than tall: horizontal lanes
+        for i, y in enumerate(ys):
+            lane = xs if i % 2 == 0 else xs[::-1]
+            tiles += [(x, y) for x in lane]
+    else:                           # taller than wide: vertical lanes
+        for i, x in enumerate(xs):
+            lane = ys if i % 2 == 0 else ys[::-1]
+            tiles += [(x, y) for y in lane]
+    return tiles
+
+
 class Drone:
     def __init__(self, pos: tuple):
         self.pos = pos
@@ -54,6 +82,7 @@ class Simulation:
         self.log = log
         self.targets = []
         self.current_target = None
+        self.area_tiles = set()   # tiles queued from search boxes (skipped once the camera covers them)
         self.paused = False   # set by the pause button in game.py
 
         self.grid = None
@@ -73,6 +102,7 @@ class Simulation:
         self.drone.route = None
         self.targets = []
         self.current_target = None
+        self.area_tiles = set()
         self.coverage_done = False
         self.unreachable = set()   # tiles autonomous search could not reach
 
@@ -99,6 +129,43 @@ class Simulation:
     def clear_targets(self):
         self.targets = []
         self.current_target = None
+        self.area_tiles = set()
+
+    def search_box(self, corner_a: tuple, corner_b: tuple):
+        """
+        Operator dragged a search box. Queue its tiles in back-and-forth lanes,
+        starting from the corner nearest the drone. Tiles the drone's camera has
+        already covered are skipped, now and while the box is being searched.
+        """
+        tiles = box_tiles(corner_a, corner_b, self.drone.pos)
+        self.area_tiles.update(tiles)
+        tiles = [t for t in tiles if t not in self.mission.searched]
+        if not tiles:
+            self.log("Search box already covered.")
+            return
+        self.push_target(tiles)
+
+    def _drop_covered_area_targets(self):
+        """Remove queued search-box tiles the camera has already covered."""
+        self.targets = [t for t in self.targets
+                        if t not in self.area_tiles or t not in self.mission.searched]
+
+    def _skip_covered_target(self) -> bool:
+        """
+        The drone is flying to a search-box tile its camera just covered:
+        move on to the next box tile instead of finishing the trip.
+        Returns True if the drone was redirected.
+        """
+        target = self.current_target
+        if (target is None or target not in self.area_tiles
+                or target not in self.mission.searched
+                or self.mission.operator_target != target):
+            return False
+        self.drone.route = None
+        self.mission.operator_target = None
+        self._next_target()   # next box tile, or finish the box and resume investigations
+        return True
+
 
     def push_target(self, tiles: list[tuple]):
         """
@@ -128,12 +195,59 @@ class Simulation:
 
 
     def _next_target(self)->bool:
-        if not self.targets:
+        """
+        Fly to the next queued operator target. Search-box tiles that can't be
+        reached are skipped without interrupting the box. When the last box tile
+        is done, paused investigations resume (those inside the box first).
+        """
+        self._drop_covered_area_targets()
+        box_active = bool(self.area_tiles)
+        while self.targets:
+            tile = self.targets.pop(0)
+            self.current_target = tile
+            if tile not in self.area_tiles:
+                self.send_drone(tile)
+                return True
+            if self._send_area_target(tile):
+                return True
+        self.current_target = None
+        if box_active:
+            self._finish_box()
+        return False
+
+    def _send_area_target(self, tile: tuple) -> bool:
+        """
+        Fly to a search-box tile. Unlike send_drone, failing here doesn't resume
+        investigations, so the drone stays on the box. Returns True if flying.
+        """
+        if not self.terrain.in_bounds(tile):
             return False
-        self.current_target = self.targets.pop(0)
-        self.send_drone(self.current_target)
+        self.mission.operator_go(tile)
+        if self._fly_to(tile) and self.drone.moving:
+            return True
+        self.mission.operator_target = None   # unreachable, or already there: next tile
+        return False
+
+    def _finish_box(self):
+        """The search box is done: resume paused investigations, inside the box first."""
+        box = self.area_tiles
+        self.area_tiles = set()
+        self.mission.queue.sort(key=lambda poi: poi not in box)
+        self.log("Search box finished.")
+        self._handle_action(self.mission.start_next())
+
+    def _continue_operator_queue(self) -> bool:
+        """
+        The drone reached an operator target. If more operator targets are queued
+        (e.g. the rest of a search box), go straight to the next one instead of
+        resuming investigations. Returns True if it handled the arrival.
+        """
+        if self.mission.operator_target != self.drone.pos or not self.targets:
+            return False
+        self.mission.operator_target = None
+        if not self._next_target():
+            self._handle_action(self.mission.start_next())
         return True
-    # --- Per-frame update ---
 
     def update(self, dt: float):
         """Advance the simulation by dt seconds."""
@@ -169,12 +283,15 @@ class Simulation:
             self._handle_action(self.mission.on_move(prev, cell))
             if self.drone.route is not route:   # the mission redirected or stopped the drone
                 return
+            if self._skip_covered_target():     # camera already covered this box tile
+                return
 
         if route.state == SUCCESS:
             self.drone.route = None
             self.drone.at_rest = self.drone.ease_out   # slowed to a stop, or still at cruise speed
             self.log(f"Arrived at {route.goal}. Steps: {len(route.history)}  Replans: {route.replans}")
-            self._handle_action(self.mission.on_arrival(self.drone.pos))
+            if not self._continue_operator_queue():
+                self._handle_action(self.mission.on_arrival(self.drone.pos))
         elif route.state == STUCK:
             self.drone.route = None
             self.drone.at_rest = True
@@ -253,6 +370,10 @@ class Simulation:
             self.log("Search area fully covered.")
 
     def _route_failed(self):
+        if self.current_target in self.area_tiles and self.mission.operator_target == self.current_target:
+            self.mission.operator_target = None   # skip this box tile and keep searching the box
+            self._next_target()
+            return None
         if self.mission.operator_target is not None:
             return self.mission.operator_failed()
         return self.mission.poi_unreachable()
