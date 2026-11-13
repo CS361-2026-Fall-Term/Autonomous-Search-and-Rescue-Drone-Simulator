@@ -1,5 +1,7 @@
 from motion import (lerp, lerp_point, HEADING_ANGLES, angle_difference, turn_toward,
-                    ease_in, ease_out, ease_in_out, eased_progress)
+                    ease_in, ease_out, ease_in_out, eased_progress, cone_weights,
+                    fade_toward, beam_brightness, BEAM_FAR)
+from target_identifier import get_fov_cells, DIRECTIONS
 
 
 # --- Blending between tiles ---
@@ -71,3 +73,73 @@ def test_eased_progress_picks_the_right_curve():
     assert eased_progress(0.5, False, True) == ease_out(0.5)
     assert eased_progress(0.5, True, True) == ease_in_out(0.5)
     assert eased_progress(1.5, True, True) == 1     # clamped
+
+
+# --- Smooth view cone ---
+
+def test_cone_matches_scanned_tiles_at_rest():
+    # Whole-tile position, angle exactly on a heading: same tiles as scanning uses.
+    for heading in DIRECTIONS:
+        weights = cone_weights((10, 10), HEADING_ANGLES[heading], (21, 21))
+        drawn = {cell for cell, w in weights.items() if w > 0.5}
+        assert drawn == set(get_fov_cells((10, 10), heading, (21, 21)))
+        assert all(w in (0, 1) or abs(w - 1) < 1e-9 for w in weights.values())
+
+
+def test_cone_fades_between_tiles_while_moving():
+    weights = cone_weights((10.5, 10), HEADING_ANGLES["E"], (21, 21))
+    assert any(0 < w < 1 for w in weights.values())     # edges partly covered
+
+
+def test_cone_changes_gradually_with_position():
+    before = cone_weights((10.0, 10), HEADING_ANGLES["E"], (21, 21))
+    after = cone_weights((10.1, 10), HEADING_ANGLES["E"], (21, 21))
+    cells = set(before) | set(after)
+    biggest_jump = max(abs(before.get(c, 0) - after.get(c, 0)) for c in cells)
+    assert biggest_jump <= 0.25                          # no tile pops on or off
+
+
+def test_cone_blends_between_headings_while_turning():
+    halfway = cone_weights((10, 10), 22.5, (21, 21))     # between E and NE
+    east = set(get_fov_cells((10, 10), "E", (21, 21)))
+    northeast = set(get_fov_cells((10, 10), "NE", (21, 21)))
+    only_east = east - northeast
+    assert only_east
+    assert all(abs(halfway[c] - 0.5) < 1e-9 for c in only_east)
+
+
+def test_cone_stays_on_the_map():
+    weights = cone_weights((0, 0), HEADING_ANGLES["NW"], (10, 10))
+    assert weights == {}
+
+
+# --- Cone fading ---
+
+def test_fade_moves_toward_target_without_overshooting():
+    up = fade_toward(0.0, 1.0, 0.05)
+    assert 0 < up < 1
+    down = fade_toward(1.0, 0.0, 0.05)
+    assert 0 < down < 1
+
+
+def test_fade_reaches_target_given_time():
+    assert abs(fade_toward(0.0, 1.0, 2.0) - 1.0) < 1e-6
+
+
+def test_fade_out_is_slower_than_fade_in():
+    lit = fade_toward(0.0, 1.0, 0.1)            # gained this much
+    dimmed = 1.0 - fade_toward(1.0, 0.0, 0.1)   # lost this much
+    assert lit > dimmed                         # quick to appear, slow to leave
+
+
+def test_fade_is_frame_rate_independent():
+    one_frame = fade_toward(0.0, 1.0, 0.1)
+    two_frames = fade_toward(fade_toward(0.0, 1.0, 0.05), 1.0, 0.05)
+    assert abs(one_frame - two_frames) < 1e-9
+
+
+def test_beam_is_brightest_near_drone_and_dims_with_distance():
+    assert beam_brightness(1) == 1.0
+    assert abs(beam_brightness(6) - BEAM_FAR) < 1e-9
+    values = [beam_brightness(d / 2) for d in range(2, 13)]
+    assert values == sorted(values, reverse=True)

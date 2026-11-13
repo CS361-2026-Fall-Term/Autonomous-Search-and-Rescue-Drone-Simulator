@@ -6,9 +6,11 @@ and be tested with pytest. The pygame front end (game.py) feeds it operator
 input and dt each frame, then draws its state with renderer.py.
 """
 
+import math
 import random
 
-from config import MAP_WIDTH, MAP_HEIGHT, DRONE_SPEED, DRONE_SENSOR_RADIUS, TURN_SPEED, REST_TIME
+from config import (MAP_WIDTH, MAP_HEIGHT, DRONE_SPEED, DRONE_SENSOR_RADIUS, TURN_SPEED, REST_TIME,
+                    EQUAL_SPEED_ALL_DIRECTIONS)
 from mission import Mission
 from motion import lerp_point, HEADING_ANGLES, turn_toward, eased_progress
 from rover import Rover, SUCCESS, STUCK
@@ -219,7 +221,8 @@ class Simulation:
             return True
 
         rover = Rover(self.grid, self.drone.pos, tile,
-                      sensor_radius=DRONE_SENSOR_RADIUS, speed=self.speed)
+                      sensor_radius=DRONE_SENSOR_RADIUS, speed=self.speed,
+                      diagonal_cost=math.sqrt(2) if EQUAL_SPEED_ALL_DIRECTIONS else 1.0)
         if not rover.is_goal_reachable():
             return False
 

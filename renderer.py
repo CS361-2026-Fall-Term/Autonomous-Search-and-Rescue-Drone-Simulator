@@ -9,6 +9,7 @@ import os
 import math
 import pygame
 import config
+from motion import cone_weights, fade_toward, beam_brightness
 from target_identifier import TREE, MOUNTAIN, BIG_MOUNTAIN, BIG_MOUNTAIN_PART,WATER,SAND
 
 IMAGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "images")
@@ -21,7 +22,7 @@ OBJECT_COLORS = {
 UNKNOWN_COLOR = (250, 220, 60)
 FOUND_COLOR = (255, 255, 255)
 TEXT_COLOR = (50, 50, 50)
-FOV_COLOR = (80, 160, 255, 70) 
+FOV_COLOR = (80, 160, 255, 150) 
 FONT_SIZE = 18
 SELECT_COLOR = (0, 255, 0, 70)
 TARGET_COLOR = (255, 0, 0, 70)
@@ -32,6 +33,7 @@ HEADING_COLOR = (255, 90, 20)   # marker showing which way the drone faces
 DRONE_IMAGE_FACING = 90         # direction the drone image faces as drawn (90 = north): its wide side is the front
 DRONE_WIDTH_TILES = 1.6         # drone image width, in tiles; height keeps the image's own proportions
 ROTATION_STEP = 5               # rotated drone images are cached every 5 degrees
+FOV_SHADE_LEVELS = 32           # shades between transparent and full FOV_COLOR
 
 
 def load_image(name: str, size: tuple, alpha: bool = True) -> pygame.Surface:
@@ -88,6 +90,14 @@ class Renderer:
         drone_h = drone_w * raw_drone.get_height() / raw_drone.get_width()   # keep proportions
         self.drone = load_image("drone.png", (drone_w, drone_h))
         self.rotated_drones = {}   # angle -> rotated drone image, filled as needed
+        # View cone shades from transparent to full FOV_COLOR (32 levels, so fades look smooth).
+        self.fov_shades = []
+        for level in range(FOV_SHADE_LEVELS):
+            shade = pygame.Surface((self.tile_w, int(self.row_h)), pygame.SRCALPHA)
+            shade.fill((*FOV_COLOR[:3], round(FOV_COLOR[3] * level / (FOV_SHADE_LEVELS - 1))))
+            self.fov_shades.append(shade)
+        self.cone_alpha = {}   # tile -> current cone shade (0 to 1), eased over time
+        self.frame_dt = 0.0    # seconds since the last frame, set in update()
 
 
 
@@ -156,6 +166,7 @@ class Renderer:
 
     def update(self, dt: float, mouse_pos: tuple):
         """Advance the hover animation by dt seconds."""
+        self.frame_dt = dt
         hovered = self.screen_to_tile(mouse_pos)
         step = self.hover_speed * dt
         self.lifted_columns = set()
@@ -173,7 +184,7 @@ class Renderer:
     def draw(self, sim,selecting,select_end,lkp=False):
         self.terrain = sim.terrain
         self._draw_terrain_cached(sim.terrain)
-        self._draw_fov(sim.mission.last_fov, sim.terrain)
+        self._draw_smooth_fov(sim, sim.terrain)
         self._draw_objects(sim.mission, sim.terrain)
         self._draw_drone(sim, sim.terrain)
         
@@ -348,6 +359,31 @@ class Renderer:
                 #     mid = top + self.row_h / 2
                 #     pygame.draw.line(surface, CONTOUR_COLOR,
                 #                      (left, mid), (left + self.tile_w, mid), 2)
+
+    def _draw_smooth_fov(self, sim, terrain):
+        """
+        Shade the view cone from the drone's drawn position and angle, so it glides and
+        turns with the drone. Each tile's shade eases toward its target (quick to light up,
+        slow to fade, leaving a soft trail), and the beam dims toward its far end.
+        Drawing only: scanning still uses the exact tiles in mission.last_fov.
+        """
+        pos = sim.drone_draw_pos()
+        targets = {}
+        for (x, y), weight in cone_weights(pos, sim.drone.angle,
+                                           (terrain.width, terrain.height)).items():
+            distance = math.hypot(x - pos[0], y - pos[1])
+            targets[(x, y)] = min(weight, 1.0) * beam_brightness(distance)
+
+        top_level = len(self.fov_shades) - 1
+        for cell in set(targets) | set(self.cone_alpha):
+            alpha = fade_toward(self.cone_alpha.get(cell, 0.0), targets.get(cell, 0.0), self.frame_dt)
+            if alpha < 0.01:
+                self.cone_alpha.pop(cell, None)
+                continue
+            self.cone_alpha[cell] = alpha
+            x, y = cell
+            shade = self.fov_shades[round(alpha * top_level)]
+            self.screen.blit(shade, (self.map_x_offset + x * self.tile_w, self.tile_top(cell, terrain)))
 
     def _draw_fov(self, cells, terrain):
         """Shade the tiles in the drone's current view cone."""

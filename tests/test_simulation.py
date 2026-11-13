@@ -340,3 +340,39 @@ def test_scanning_timing_unchanged_by_easing():
     sim.send_drone((4, 0))
     run_for(sim, 1.0)                          # 2 tiles/s, same as before easing
     assert sim.drone.pos == (2, 0)
+
+
+# --- Equal speed in all directions ---
+
+def _drawn_speed(sim, seconds):
+    """Average drawn speed (tiles/s) over the given time."""
+    start = sim.drone_draw_pos()
+    run_for(sim, seconds)
+    end = sim.drone_draw_pos()
+    return ((end[0] - start[0]) ** 2 + (end[1] - start[1]) ** 2) ** 0.5 / seconds
+
+
+def test_same_drawn_speed_straight_and_diagonal():
+    straight = make_sim()
+    straight.send_drone((6, 0))
+    run_for(straight, 1.0)                   # past the speed-up at the start
+    diagonal = make_sim()
+    diagonal.send_drone((6, 6))
+    run_for(diagonal, 1.0)
+    s = _drawn_speed(straight, 1.0)
+    d = _drawn_speed(diagonal, 1.0)
+    assert abs(s - d) < 0.15                 # both close to 2 tiles/s
+    assert abs(s - 2.0) < 0.15
+
+
+def test_diagonal_flight_takes_longer_than_straight():
+    straight = make_sim()
+    straight.send_drone((3, 0))
+    run_for(straight, 1.5)                   # 3 tiles at 2 tiles/s
+    assert straight.drone.pos == (3, 0)
+    diagonal = make_sim()
+    diagonal.send_drone((3, 3))
+    run_for(diagonal, 1.5)
+    assert diagonal.drone.pos != (3, 3)      # 3 diagonal steps need about 2.1 s
+    run_for(diagonal, 0.75)
+    assert diagonal.drone.pos == (3, 3)
