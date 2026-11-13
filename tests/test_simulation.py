@@ -290,3 +290,53 @@ def test_drone_does_not_turn_without_updates():
     angle = sim.drone.angle
     sim.update(0)                              # no time passed (e.g. paused)
     assert sim.drone.angle == angle
+
+
+
+# --- Speeding up and slowing down ---
+
+def test_drone_speeds_up_from_rest():
+    sim = make_sim()
+    sim.send_drone((4, 0))
+    run_for(sim, 0.25)                         # half of the first step
+    _, _, t = sim.drone_visual()
+    assert 0 < t < 0.5                         # behind a constant-speed drone
+
+
+def test_drone_slows_down_at_operator_destination():
+    sim = make_sim()
+    sim.send_drone((2, 0))
+    run_for(sim, 0.5)                          # first step done (2 tiles/s)
+    run_for(sim, 0.25)                         # half of the last step
+    start, end, t = sim.drone_visual()
+    assert end == (2, 0)
+    assert 0.5 < t < 1                         # braking: ahead of constant speed, not past the tile
+
+
+def test_middle_steps_move_at_constant_speed():
+    sim = make_sim()
+    sim.send_drone((4, 0))
+    run_for(sim, 0.5)                          # first step done
+    run_for(sim, 0.25)                         # half of a middle step
+    _, _, t = sim.drone_visual()
+    assert t == 0.5
+
+
+def test_drawn_drone_never_passes_its_destination():
+    sim = make_sim()
+    sim.send_drone((3, 0))
+    xs = []
+    for _ in range(200):
+        sim.update(1 / 64)
+        xs.append(sim.drone_draw_pos()[0])
+        if not sim.drone.moving and sim.drone.pos == (3, 0):
+            break
+    assert xs == sorted(xs)                    # never moves backward
+    assert max(xs) <= 3                        # never overshoots
+
+
+def test_scanning_timing_unchanged_by_easing():
+    sim = make_sim()
+    sim.send_drone((4, 0))
+    run_for(sim, 1.0)                          # 2 tiles/s, same as before easing
+    assert sim.drone.pos == (2, 0)
