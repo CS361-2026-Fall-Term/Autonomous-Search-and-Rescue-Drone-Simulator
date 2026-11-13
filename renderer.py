@@ -9,6 +9,7 @@ import os
 import math
 import pygame
 import config
+from motion import cone_weights, fade_toward, beam_brightness
 from target_identifier import TREE, MOUNTAIN, BIG_MOUNTAIN, BIG_MOUNTAIN_PART,WATER,SAND
 
 IMAGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "images")
@@ -21,13 +22,18 @@ OBJECT_COLORS = {
 UNKNOWN_COLOR = (250, 220, 60)
 FOUND_COLOR = (255, 255, 255)
 TEXT_COLOR = (50, 50, 50)
-FOV_COLOR = (80, 160, 255, 70) 
+FOV_COLOR = (80, 160, 255, 150) 
 FONT_SIZE = 18
 SELECT_COLOR = (0, 255, 0, 70)
 TARGET_COLOR = (255, 0, 0, 70)
 VISITED_COLOR = (255, 255, 255, 90)
 QUEUED_TARGET_COLOR = (255, 255, 0, 70)
 CONTOUR_COLOR = (40, 40, 40)
+HEADING_COLOR = (255, 90, 20)   # marker showing which way the drone faces
+DRONE_IMAGE_FACING = 90         # direction the drone image faces as drawn (90 = north): its wide side is the front
+DRONE_WIDTH_TILES = 1.6         # drone image width, in tiles; height keeps the image's own proportions
+ROTATION_STEP = 5               # rotated drone images are cached every 5 degrees
+FOV_SHADE_LEVELS = 32           # shades between transparent and full FOV_COLOR
 
 
 def load_image(name: str, size: tuple, alpha: bool = True) -> pygame.Surface:
@@ -79,7 +85,19 @@ class Renderer:
         self.mountain_top = load_image_tall("tall/mountain_top_tile.png", tile_size)
 
         self.big_mountain = load_image("fancy/mountain_tile.png", (self.tile_w * 2, self.tile_h * 2))
-        self.drone = load_image("drone.png", (self.tile_w / 1.5, self.tile_h / 1.5))
+        raw_drone = pygame.image.load(os.path.join(IMAGE_DIR, "drone.png"))
+        drone_w = self.tile_w * DRONE_WIDTH_TILES
+        drone_h = drone_w * raw_drone.get_height() / raw_drone.get_width()   # keep proportions
+        self.drone = load_image("drone.png", (drone_w, drone_h))
+        self.rotated_drones = {}   # angle -> rotated drone image, filled as needed
+        # View cone shades from transparent to full FOV_COLOR (32 levels, so fades look smooth).
+        self.fov_shades = []
+        for level in range(FOV_SHADE_LEVELS):
+            shade = pygame.Surface((self.tile_w, int(self.row_h)), pygame.SRCALPHA)
+            shade.fill((*FOV_COLOR[:3], round(FOV_COLOR[3] * level / (FOV_SHADE_LEVELS - 1))))
+            self.fov_shades.append(shade)
+        self.cone_alpha = {}   # tile -> current cone shade (0 to 1), eased over time
+        self.frame_dt = 0.0    # seconds since the last frame, set in update()
 
 
 
@@ -148,6 +166,7 @@ class Renderer:
 
     def update(self, dt: float, mouse_pos: tuple):
         """Advance the hover animation by dt seconds."""
+        self.frame_dt = dt
         hovered = self.screen_to_tile(mouse_pos)
         step = self.hover_speed * dt
         self.lifted_columns = set()
@@ -165,9 +184,9 @@ class Renderer:
     def draw(self, sim,selecting,select_end,lkp=False):
         self.terrain = sim.terrain
         self._draw_terrain_cached(sim.terrain)
-        self._draw_fov(sim.mission.last_fov, sim.terrain)
+        self._draw_smooth_fov(sim, sim.terrain)
         self._draw_objects(sim.mission, sim.terrain)
-        self._draw_drone(sim.drone, sim.terrain)
+        self._draw_drone(sim, sim.terrain)
         
         self._draw_sidebar()
         self._draw_buttons(sim.paused)
@@ -341,6 +360,31 @@ class Renderer:
                 #     pygame.draw.line(surface, CONTOUR_COLOR,
                 #                      (left, mid), (left + self.tile_w, mid), 2)
 
+    def _draw_smooth_fov(self, sim, terrain):
+        """
+        Shade the view cone from the drone's drawn position and angle, so it glides and
+        turns with the drone. Each tile's shade eases toward its target (quick to light up,
+        slow to fade, leaving a soft trail), and the beam dims toward its far end.
+        Drawing only: scanning still uses the exact tiles in mission.last_fov.
+        """
+        pos = sim.drone_draw_pos()
+        targets = {}
+        for (x, y), weight in cone_weights(pos, sim.drone.angle,
+                                           (terrain.width, terrain.height)).items():
+            distance = math.hypot(x - pos[0], y - pos[1])
+            targets[(x, y)] = min(weight, 1.0) * beam_brightness(distance)
+
+        top_level = len(self.fov_shades) - 1
+        for cell in set(targets) | set(self.cone_alpha):
+            alpha = fade_toward(self.cone_alpha.get(cell, 0.0), targets.get(cell, 0.0), self.frame_dt)
+            if alpha < 0.01:
+                self.cone_alpha.pop(cell, None)
+                continue
+            self.cone_alpha[cell] = alpha
+            x, y = cell
+            shade = self.fov_shades[round(alpha * top_level)]
+            self.screen.blit(shade, (self.map_x_offset + x * self.tile_w, self.tile_top(cell, terrain)))
+
     def _draw_fov(self, cells, terrain):
         """Shade the tiles in the drone's current view cone."""
         if not cells:
@@ -380,9 +424,51 @@ class Renderer:
         if mission.found is not None:
             pygame.draw.circle(self.screen, FOUND_COLOR, self.tile_center(mission.found, terrain), 12, 2)
 
-    def _draw_drone(self, drone, terrain):
-        x, _ = drone.pos
-        self.screen.blit(self.drone, (self.map_x_offset + (x + 0.25) * self.tile_w, self.tile_top(drone.pos, terrain)))
+    def _draw_drone(self, sim, terrain):
+        """Draw the drone between two tiles, turned to face its heading."""
+        start, end, t = sim.drone_visual()
+        x = start[0] + (end[0] - start[0]) * t
+        top = self.tile_top(start, terrain) + (self.tile_top(end, terrain) - self.tile_top(start, terrain)) * t
+        center = (self.map_x_offset + (x + 0.5) * self.tile_w, top + self.row_h / 2)   # middle of the tile
+
+        image = self._rotated_drone(sim.drone.angle)
+        self.screen.blit(image, (center[0] - image.get_width() / 2, center[1] - image.get_height() / 2))
+        self._draw_heading_marker(center, sim.drone.angle)
+
+    def _rotated_drone(self, angle: float) -> pygame.Surface:
+        """
+        The drone image turned to face angle (degrees, counterclockwise from east).
+        Rotations are rounded to ROTATION_STEP and cached, so each angle is only
+        rotated once instead of every frame.
+        """
+        key = int(round(angle / ROTATION_STEP)) * ROTATION_STEP % 360
+        if key not in self.rotated_drones:
+            self.rotated_drones[key] = pygame.transform.rotate(self.drone, key - DRONE_IMAGE_FACING)
+        return self.rotated_drones[key]
+
+    def _draw_heading_marker(self, center: tuple, angle: float):
+        """
+        Small triangle orbiting the drone, pointing the way it faces.
+        The drone image looks almost the same from every side, so the marker
+        makes the direction clear.
+        """
+        a = math.radians(angle)
+        dx, dy = math.cos(a), -math.sin(a)          # screen y grows downward
+        # Distance from the drone's center to its front edge: half the image's
+        # width if it faces east/west as drawn, half its height if north/south.
+        if DRONE_IMAGE_FACING % 180 == 0:
+            front = self.drone.get_width() / 2
+        else:
+            front = self.drone.get_height() / 2
+        rx = ry = front + 2   # just in front of the drone
+        tip = (center[0] + dx * (rx + 3), center[1] + dy * (ry + 3))
+        base = (center[0] + dx * (rx - 2), center[1] + dy * (ry - 2))
+        half = max(2.0, self.tile_w * 0.18)
+        side = (-dy * half, dx * half)              # perpendicular to the direction
+        points = [tip,
+                  (base[0] + side[0], base[1] + side[1]),
+                  (base[0] - side[0], base[1] - side[1])]
+        pygame.draw.polygon(self.screen, HEADING_COLOR, points)
 
     def _draw_status(self, curr_state: str, curr_location: str, percent_map_searched: str, speed: str):
         self.screen.blit(self.font.render(curr_state, True, TEXT_COLOR), (40, 40))

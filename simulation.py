@@ -6,10 +6,13 @@ and be tested with pytest. The pygame front end (game.py) feeds it operator
 input and dt each frame, then draws its state with renderer.py.
 """
 
+import math
 import random
 
-from config import MAP_WIDTH, MAP_HEIGHT, DRONE_SPEED, DRONE_SENSOR_RADIUS
+from config import (MAP_WIDTH, MAP_HEIGHT, DRONE_SPEED, DRONE_SENSOR_RADIUS, TURN_SPEED, REST_TIME,
+                    EQUAL_SPEED_ALL_DIRECTIONS)
 from mission import Mission
+from motion import lerp_point, HEADING_ANGLES, turn_toward, eased_progress
 from rover import Rover, SUCCESS, STUCK
 from target_identifier import place_objects
 from world import TerrainMap
@@ -19,6 +22,12 @@ class Drone:
     def __init__(self, pos: tuple):
         self.pos = pos
         self.route = None   # Rover flying the current leg, or None while hovering
+        self.angle = HEADING_ANGLES["S"]   # drawn facing, in degrees; turns smoothly toward the heading
+        # Drawing only: whether the current flight speeds up / slows down.
+        self.at_rest = True      # stopped (not just between two chained flights)
+        self.idle_time = 0.0     # seconds hovering with no route
+        self.ease_in = False     # current flight starts from rest
+        self.ease_out = False    # current flight ends at a stop
 
     @property
     def moving(self) -> bool:
@@ -74,6 +83,8 @@ class Simulation:
         self.mission = Mission(self.terrain.terrain, objects)
         self.log(f"Objects placed: {objects}")
 
+        self.drone.angle = HEADING_ANGLES[self.mission.heading]   # new mission: face the start heading
+        self.drone.at_rest = True
         self._handle_action(self.mission.look(self.drone.pos))
 
     def regenerate(self):
@@ -109,7 +120,7 @@ class Simulation:
             return
         self.log(f"Destination selected: {tile}")
         self.mission.operator_go(tile)
-        if not self._fly_to(tile):
+        if not self._fly_to(tile, stops_there=True):
             self.log(f"{tile} is unreachable on this map. Try a different destination.")
             self._handle_action(self.mission.operator_failed())
         elif not self.drone.moving:   # picked the drone's own tile
@@ -126,6 +137,26 @@ class Simulation:
 
     def update(self, dt: float):
         """Advance the simulation by dt seconds."""
+        self._update_route(dt)
+        self._turn(dt)
+        self._track_rest(dt)
+
+    def _track_rest(self, dt: float):
+        """A drone hovering for REST_TIME counts as stopped, so its next flight eases in."""
+        if self.drone.route is None:
+            self.drone.idle_time += dt
+            if self.drone.idle_time >= REST_TIME:
+                self.drone.at_rest = True
+        else:
+            self.drone.idle_time = 0.0
+
+    def _turn(self, dt: float):
+        """Turn the drawn drone toward the mission's heading at TURN_SPEED."""
+        target = HEADING_ANGLES[self.mission.heading]
+        self.drone.angle = turn_toward(self.drone.angle, target, TURN_SPEED * dt)
+
+    def _update_route(self, dt: float):
+        """Move the drone along its route and react to each cell it enters."""
         route = self.drone.route
         if route is None:
             if not self._next_target():
@@ -141,12 +172,35 @@ class Simulation:
 
         if route.state == SUCCESS:
             self.drone.route = None
+            self.drone.at_rest = self.drone.ease_out   # slowed to a stop, or still at cruise speed
             self.log(f"Arrived at {route.goal}. Steps: {len(route.history)}  Replans: {route.replans}")
             self._handle_action(self.mission.on_arrival(self.drone.pos))
         elif route.state == STUCK:
             self.drone.route = None
+            self.drone.at_rest = True
             self.log(f"Drone got stuck on the way to {route.goal}.")
             self._handle_action(self._route_failed())
+
+    def drone_visual(self) -> tuple:
+        """
+        Where to draw the drone this frame, as (from_cell, to_cell, t):
+        the drone is drawn t of the way from from_cell to to_cell.
+        Scanning still happens only when a cell is entered.
+        """
+        route = self.drone.route
+        if route is None or route.next_cell is None:
+            return (self.drone.pos, self.drone.pos, 0.0)
+        first_step = not route.history
+        last_step = route.next_cell == route.goal
+        t = eased_progress(route.step_progress,
+                           speeding_up=first_step and self.drone.ease_in,
+                           slowing_down=last_step and self.drone.ease_out)
+        return (self.drone.pos, route.next_cell, t)
+
+    def drone_draw_pos(self) -> tuple:
+        """The drone's drawn position in (fractional) tile coordinates."""
+        start, end, t = self.drone_visual()
+        return lerp_point(start, end, t)
 
     def status(self) -> tuple:
         # Side note: is speed really necessary?
@@ -156,18 +210,27 @@ class Simulation:
 
     # --- Internal helpers ---
 
-    def _fly_to(self, tile: tuple) -> bool:
-        """Plan a route to tile and start flying it. Returns False if tile can't be reached."""
+    def _fly_to(self, tile: tuple, stops_there: bool = False) -> bool:
+        """
+        Plan a route to tile and start flying it. Returns False if tile can't be reached.
+        stops_there: the drone comes to rest at tile (operator destinations, inspections),
+        so it is drawn slowing down; exploration flights chain at full speed.
+        """
         self.drone.route = None
         if tile == self.drone.pos:
             return True
 
         rover = Rover(self.grid, self.drone.pos, tile,
-                      sensor_radius=DRONE_SENSOR_RADIUS, speed=self.speed)
+                      sensor_radius=DRONE_SENSOR_RADIUS, speed=self.speed,
+                      diagonal_cost=math.sqrt(2) if EQUAL_SPEED_ALL_DIRECTIONS else 1.0)
         if not rover.is_goal_reachable():
             return False
 
+        rover.plan_ahead()   # know the first cell now, so drawing can move toward it
         self.drone.route = rover
+        self.drone.ease_in = self.drone.at_rest
+        self.drone.ease_out = stops_there
+        self.drone.at_rest = False
         return True
 
     def _explore(self):
@@ -201,6 +264,7 @@ class Simulation:
 
             if kind == "found":
                 self.drone.route = None
+                self.drone.at_rest = True
                 self.clear_targets()   # stop the search; queued targets are no longer needed
                 self.log(f"PERSON FOUND at {action[1]}")
                 return
@@ -208,7 +272,7 @@ class Simulation:
             if kind == "investigate":
                 poi = action[1]
                 self.log(f"Investigating {poi}")
-                if not self._fly_to(poi):
+                if not self._fly_to(poi, stops_there=True):
                     action = self.mission.poi_unreachable()
                     continue
                 if not self.drone.moving:   # already on the POI
@@ -229,6 +293,7 @@ class Simulation:
         """Put the drone back on its start tile, drop operator targets, and resume the search."""
         self.drone.pos = self.start
         self.drone.route = None
+        self.drone.at_rest = True
         self.clear_targets()
         self.mission.interrupt()
         self._handle_action(self.mission.look(self.drone.pos))
