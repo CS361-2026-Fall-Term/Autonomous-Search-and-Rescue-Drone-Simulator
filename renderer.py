@@ -28,6 +28,10 @@ TARGET_COLOR = (255, 0, 0, 70)
 VISITED_COLOR = (255, 255, 255, 90)
 QUEUED_TARGET_COLOR = (255, 255, 0, 70)
 CONTOUR_COLOR = (40, 40, 40)
+HEADING_COLOR = (255, 90, 20)   # marker showing which way the drone faces
+DRONE_IMAGE_FACING = 90         # direction the drone image faces as drawn (90 = north): its wide side is the front
+DRONE_WIDTH_TILES = 1.6         # drone image width, in tiles; height keeps the image's own proportions
+ROTATION_STEP = 5               # rotated drone images are cached every 5 degrees
 
 
 def load_image(name: str, size: tuple, alpha: bool = True) -> pygame.Surface:
@@ -79,7 +83,11 @@ class Renderer:
         self.mountain_top = load_image_tall("tall/mountain_top_tile.png", tile_size)
 
         self.big_mountain = load_image("fancy/mountain_tile.png", (self.tile_w * 2, self.tile_h * 2))
-        self.drone = load_image("drone.png", (self.tile_w / 1.5, self.tile_h / 1.5))
+        raw_drone = pygame.image.load(os.path.join(IMAGE_DIR, "drone.png"))
+        drone_w = self.tile_w * DRONE_WIDTH_TILES
+        drone_h = drone_w * raw_drone.get_height() / raw_drone.get_width()   # keep proportions
+        self.drone = load_image("drone.png", (drone_w, drone_h))
+        self.rotated_drones = {}   # angle -> rotated drone image, filled as needed
 
 
 
@@ -381,11 +389,50 @@ class Renderer:
             pygame.draw.circle(self.screen, FOUND_COLOR, self.tile_center(mission.found, terrain), 12, 2)
 
     def _draw_drone(self, sim, terrain):
-        """Draw the drone between two tiles, blending their screen positions."""
+        """Draw the drone between two tiles, turned to face its heading."""
         start, end, t = sim.drone_visual()
         x = start[0] + (end[0] - start[0]) * t
         top = self.tile_top(start, terrain) + (self.tile_top(end, terrain) - self.tile_top(start, terrain)) * t
-        self.screen.blit(self.drone, (self.map_x_offset + (x + 0.25) * self.tile_w, top))
+        center = (self.map_x_offset + (x + 0.5) * self.tile_w, top + self.row_h / 2)   # middle of the tile
+
+        image = self._rotated_drone(sim.drone.angle)
+        self.screen.blit(image, (center[0] - image.get_width() / 2, center[1] - image.get_height() / 2))
+        self._draw_heading_marker(center, sim.drone.angle)
+
+    def _rotated_drone(self, angle: float) -> pygame.Surface:
+        """
+        The drone image turned to face angle (degrees, counterclockwise from east).
+        Rotations are rounded to ROTATION_STEP and cached, so each angle is only
+        rotated once instead of every frame.
+        """
+        key = int(round(angle / ROTATION_STEP)) * ROTATION_STEP % 360
+        if key not in self.rotated_drones:
+            self.rotated_drones[key] = pygame.transform.rotate(self.drone, key - DRONE_IMAGE_FACING)
+        return self.rotated_drones[key]
+
+    def _draw_heading_marker(self, center: tuple, angle: float):
+        """
+        Small triangle orbiting the drone, pointing the way it faces.
+        The drone image looks almost the same from every side, so the marker
+        makes the direction clear.
+        """
+        a = math.radians(angle)
+        dx, dy = math.cos(a), -math.sin(a)          # screen y grows downward
+        # Distance from the drone's center to its front edge: half the image's
+        # width if it faces east/west as drawn, half its height if north/south.
+        if DRONE_IMAGE_FACING % 180 == 0:
+            front = self.drone.get_width() / 2
+        else:
+            front = self.drone.get_height() / 2
+        rx = ry = front + 2   # just in front of the drone
+        tip = (center[0] + dx * (rx + 3), center[1] + dy * (ry + 3))
+        base = (center[0] + dx * (rx - 2), center[1] + dy * (ry - 2))
+        half = max(2.0, self.tile_w * 0.18)
+        side = (-dy * half, dx * half)              # perpendicular to the direction
+        points = [tip,
+                  (base[0] + side[0], base[1] + side[1]),
+                  (base[0] - side[0], base[1] - side[1])]
+        pygame.draw.polygon(self.screen, HEADING_COLOR, points)
 
     def _draw_status(self, curr_state: str, curr_location: str, percent_map_searched: str, speed: str):
         self.screen.blit(self.font.render(curr_state, True, TEXT_COLOR), (40, 40))
@@ -405,4 +452,3 @@ class Renderer:
         
     def toggle_debug(self):
         self.show_hidden_objects = not (self.show_hidden_objects)
-        
