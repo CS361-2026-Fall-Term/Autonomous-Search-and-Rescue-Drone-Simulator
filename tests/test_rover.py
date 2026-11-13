@@ -95,3 +95,52 @@ def test_run_unreachable():
     rover = Rover(make_grid(walls=walls), (0, 0), (5, 5))
     assert not rover.is_goal_reachable()
     assert rover.run() == 'unreachable'
+
+
+# --- Smooth movement support ---
+
+def test_next_cell_known_before_first_move():
+    rover = Rover(make_grid(), (0, 0), (3, 0), speed=1.0)
+    rover.plan_ahead()
+    assert rover.position == (0, 0)
+    assert rover.next_cell == (1, 0)
+
+
+def test_step_progress_runs_from_0_to_1():
+    rover = Rover(make_grid(), (0, 0), (3, 0), speed=2.0)
+    rover.update(0.25)                       # half a step at 2 cells/s
+    assert rover.step_progress == 0.5
+    rover.update(0.25)                       # step completes
+    assert rover.position == (1, 0)
+    assert rover.step_progress == 0.0
+
+
+def test_no_next_cell_at_goal():
+    rover = Rover(make_grid(), (0, 0), (1, 0), speed=1.0)
+    rover.update(1.0)
+    assert rover.next_cell is None
+    assert rover.step_progress == 0.0
+
+
+# --- Equal speed in all directions ---
+
+def test_diagonal_step_takes_longer_with_diagonal_cost():
+    rover = Rover(make_grid(), (0, 0), (3, 3), speed=1.0, diagonal_cost=2 ** 0.5)
+    assert rover.update(1.0) == []           # a straight step's worth of time isn't enough
+    assert rover.update(0.42) == [(1, 1)]    # sqrt(2) = 1.414 seconds in total
+
+
+def test_straight_steps_unaffected_by_diagonal_cost():
+    rover = Rover(make_grid(), (0, 0), (3, 0), speed=1.0, diagonal_cost=2 ** 0.5)
+    assert rover.update(1.0) == [(1, 0)]
+
+
+def test_progress_accounts_for_diagonal_cost():
+    rover = Rover(make_grid(), (0, 0), (3, 3), speed=1.0, diagonal_cost=2.0)
+    rover.update(1.0)
+    assert rover.step_progress == 0.5        # halfway through a 2-unit step
+
+
+def test_default_keeps_diagonals_as_fast_as_straight():
+    rover = Rover(make_grid(), (0, 0), (3, 3), speed=1.0)
+    assert rover.update(1.0) == [(1, 1)]

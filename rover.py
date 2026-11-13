@@ -42,7 +42,12 @@ class Rover:
     """
 
     def __init__(self, grid: Grid, start: tuple, goal: tuple, sensor_radius: int = 4,
-                 speed: float = 3.0, max_steps: int = 5000):
+                 speed: float = 3.0, max_steps: int = 5000, diagonal_cost: float = 1.0):
+        """
+        diagonal_cost: how many straight steps' worth of time a diagonal step takes.
+            1.0 (default) treats diagonals like straight steps; sqrt(2) makes the
+            rover move at the same real speed in every direction.
+        """
         self.ground_truth = grid
         self.start = start
         self.goal = goal
@@ -50,6 +55,7 @@ class Rover:
         self.sensor = LidarSensor(radius=sensor_radius)
         self.speed = speed
         self.max_steps = max_steps
+        self.diagonal_cost = diagonal_cost
 
         self.known_map = Grid(grid.width, grid.height, obstacle_ratio=0.0)
         self.known_map.grid = np.full((grid.height, grid.width), UNKNOWN, dtype=int)
@@ -102,11 +108,8 @@ class Rover:
         self.mode_history.append('stuck')
         return None
 
-    def step(self):
-        """Scan, replan if needed, and move one cell. Returns False if no move was made."""
-        if self.position == self.goal:
-            return False
-
+    def _sense(self) -> bool:
+        """Scan from the current cell and update the known map. Returns True if it changed."""
         obs = self.sensor.scan(self.ground_truth, *self.position)
         self.scan_history.append((self.position, obs))
 
@@ -115,6 +118,46 @@ class Rover:
             if self.known_map.grid[y][x] != val:
                 self.known_map.grid[y][x] = val
                 map_changed = True
+        return map_changed
+
+    def plan_ahead(self):
+        """
+        Scan and plan before the first move, so the next cell is known while
+        the drone is still flying toward it. Does nothing once a path exists.
+        """
+        if self.state != MOVING or self.path:
+            return
+        self._sense()
+        self.path = self._replan()
+        self.replans += 1
+
+    @property
+    def next_cell(self):
+        """The cell the rover is currently flying toward, or None."""
+        if self.state == MOVING and self.path and len(self.path) >= 2:
+            return self.path[1]
+        return None
+
+    def _step_cost(self) -> float:
+        """Time cost of the next step, in straight steps: diagonal_cost for diagonals."""
+        nxt = self.next_cell
+        if nxt is not None and nxt[0] != self.position[0] and nxt[1] != self.position[1]:
+            return self.diagonal_cost
+        return 1.0
+
+    @property
+    def step_progress(self) -> float:
+        """How far (0 to 1) the rover is through its current step."""
+        if self.next_cell is None:
+            return 0.0
+        return min(self._step_timer / self._step_cost(), 1.0)
+
+    def step(self):
+        """Scan, replan if needed, and move one cell. Returns False if no move was made."""
+        if self.position == self.goal:
+            return False
+
+        map_changed = self._sense()
 
         needs_replan = (
             not self.path
@@ -159,9 +202,13 @@ class Rover:
         if self.state != MOVING:
             return entered
 
+        self.plan_ahead()
         self._step_timer += dt * self.speed
-        while self._step_timer >= 1 and self.state == MOVING:
-            self._step_timer -= 1
+        while self.state == MOVING:
+            cost = self._step_cost()
+            if self._step_timer < cost:
+                break
+            self._step_timer -= cost
             if self._advance():
                 entered.append(self.position)
         return entered

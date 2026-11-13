@@ -240,3 +240,139 @@ def test_unreachable_tiles_are_not_counted_as_searched():
     hidden = {(x, y) for x in range(4, 7) for y in range(7)}
     assert not hidden & sim.mission.searched
 
+
+
+# --- Smooth movement ---
+
+def test_drone_drawn_between_tiles_mid_step():
+    sim = make_sim()
+    sim.send_drone((4, 0))
+    run_for(sim, 0.25)                         # half a step at 2 tiles/s
+    start, end, t = sim.drone_visual()
+    assert (start, end) == ((0, 0), (1, 0))
+    assert sim.drone_draw_pos()[1] == 0
+    assert 0 < sim.drone_draw_pos()[0] < 1     # between the two tiles, not on either
+
+
+def test_drone_drawn_on_its_tile_when_hovering():
+    sim = make_sim()
+    assert sim.drone_visual() == (sim.drone.pos, sim.drone.pos, 0.0)
+
+
+
+# --- Smooth turning ---
+
+def test_drone_turns_gradually_toward_heading():
+    from motion import HEADING_ANGLES
+    from config import TURN_SPEED
+    sim = make_sim()
+    sim.coverage_done = True                   # hover in place instead of exploring
+    assert sim.drone.angle == HEADING_ANGLES["S"]
+    sim.mission.heading = "N"                  # 180 degree turn
+    turn_time = 180 / TURN_SPEED
+    run_for(sim, turn_time / 2)
+    assert sim.drone.angle not in (HEADING_ANGLES["S"], HEADING_ANGLES["N"])   # mid-turn, no snap
+    run_for(sim, turn_time)
+    assert sim.drone.angle == HEADING_ANGLES["N"]
+
+
+def test_drone_faces_direction_of_travel():
+    from motion import HEADING_ANGLES
+    sim = make_sim()
+    sim.send_drone((6, 0))                     # fly east
+    run_for(sim, 2.0)
+    assert sim.drone.angle == HEADING_ANGLES["E"]
+
+
+def test_drone_does_not_turn_without_updates():
+    sim = make_sim()
+    sim.mission.heading = "N"
+    angle = sim.drone.angle
+    sim.update(0)                              # no time passed (e.g. paused)
+    assert sim.drone.angle == angle
+
+
+
+# --- Speeding up and slowing down ---
+
+def test_drone_speeds_up_from_rest():
+    sim = make_sim()
+    sim.send_drone((4, 0))
+    run_for(sim, 0.25)                         # half of the first step
+    _, _, t = sim.drone_visual()
+    assert 0 < t < 0.5                         # behind a constant-speed drone
+
+
+def test_drone_slows_down_at_operator_destination():
+    sim = make_sim()
+    sim.send_drone((2, 0))
+    run_for(sim, 0.5)                          # first step done (2 tiles/s)
+    run_for(sim, 0.25)                         # half of the last step
+    start, end, t = sim.drone_visual()
+    assert end == (2, 0)
+    assert 0.5 < t < 1                         # braking: ahead of constant speed, not past the tile
+
+
+def test_middle_steps_move_at_constant_speed():
+    sim = make_sim()
+    sim.send_drone((4, 0))
+    run_for(sim, 0.5)                          # first step done
+    run_for(sim, 0.25)                         # half of a middle step
+    _, _, t = sim.drone_visual()
+    assert t == 0.5
+
+
+def test_drawn_drone_never_passes_its_destination():
+    sim = make_sim()
+    sim.send_drone((3, 0))
+    xs = []
+    for _ in range(200):
+        sim.update(1 / 64)
+        xs.append(sim.drone_draw_pos()[0])
+        if not sim.drone.moving and sim.drone.pos == (3, 0):
+            break
+    assert xs == sorted(xs)                    # never moves backward
+    assert max(xs) <= 3                        # never overshoots
+
+
+def test_scanning_timing_unchanged_by_easing():
+    sim = make_sim()
+    sim.send_drone((4, 0))
+    run_for(sim, 1.0)                          # 2 tiles/s, same as before easing
+    assert sim.drone.pos == (2, 0)
+
+
+# --- Equal speed in all directions ---
+
+def _drawn_speed(sim, seconds):
+    """Average drawn speed (tiles/s) over the given time."""
+    start = sim.drone_draw_pos()
+    run_for(sim, seconds)
+    end = sim.drone_draw_pos()
+    return ((end[0] - start[0]) ** 2 + (end[1] - start[1]) ** 2) ** 0.5 / seconds
+
+
+def test_same_drawn_speed_straight_and_diagonal():
+    straight = make_sim()
+    straight.send_drone((6, 0))
+    run_for(straight, 1.0)                   # past the speed-up at the start
+    diagonal = make_sim()
+    diagonal.send_drone((6, 6))
+    run_for(diagonal, 1.0)
+    s = _drawn_speed(straight, 1.0)
+    d = _drawn_speed(diagonal, 1.0)
+    assert abs(s - d) < 0.15                 # both close to 2 tiles/s
+    assert abs(s - 2.0) < 0.15
+
+
+def test_diagonal_flight_takes_longer_than_straight():
+    straight = make_sim()
+    straight.send_drone((3, 0))
+    run_for(straight, 1.5)                   # 3 tiles at 2 tiles/s
+    assert straight.drone.pos == (3, 0)
+    diagonal = make_sim()
+    diagonal.send_drone((3, 3))
+    run_for(diagonal, 1.5)
+    assert diagonal.drone.pos != (3, 3)      # 3 diagonal steps need about 2.1 s
+    run_for(diagonal, 0.75)
+    assert diagonal.drone.pos == (3, 3)
