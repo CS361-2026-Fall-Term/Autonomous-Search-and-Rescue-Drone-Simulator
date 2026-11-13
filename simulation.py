@@ -10,6 +10,7 @@ import random
 
 from config import MAP_WIDTH, MAP_HEIGHT, DRONE_SPEED, DRONE_SENSOR_RADIUS
 from mission import Mission
+from motion import lerp_point
 from rover import Rover, SUCCESS, STUCK
 from target_identifier import place_objects
 from world import TerrainMap
@@ -148,6 +149,22 @@ class Simulation:
             self.log(f"Drone got stuck on the way to {route.goal}.")
             self._handle_action(self._route_failed())
 
+    def drone_visual(self) -> tuple:
+        """
+        Where to draw the drone this frame, as (from_cell, to_cell, t):
+        the drone is drawn t of the way from from_cell to to_cell.
+        Scanning still happens only when a cell is entered.
+        """
+        route = self.drone.route
+        if route is None or route.next_cell is None:
+            return (self.drone.pos, self.drone.pos, 0.0)
+        return (self.drone.pos, route.next_cell, route.step_progress)
+
+    def drone_draw_pos(self) -> tuple:
+        """The drone's drawn position in (fractional) tile coordinates."""
+        start, end, t = self.drone_visual()
+        return lerp_point(start, end, t)
+
     def status(self) -> tuple:
         # Side note: is speed really necessary?
         text, percent = self.mission.status()
@@ -167,6 +184,7 @@ class Simulation:
         if not rover.is_goal_reachable():
             return False
 
+        rover.plan_ahead()   # know the first cell now, so drawing can move toward it
         self.drone.route = rover
         return True
 

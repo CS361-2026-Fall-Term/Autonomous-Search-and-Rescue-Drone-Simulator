@@ -167,7 +167,7 @@ class Renderer:
         self._draw_terrain_cached(sim.terrain)
         self._draw_fov(sim.mission.last_fov, sim.terrain)
         self._draw_objects(sim.mission, sim.terrain)
-        self._draw_drone(sim.drone, sim.terrain)
+        self._draw_drone(sim, sim.terrain)
         
         self._draw_sidebar()
         self._draw_buttons(sim.paused)
@@ -380,9 +380,12 @@ class Renderer:
         if mission.found is not None:
             pygame.draw.circle(self.screen, FOUND_COLOR, self.tile_center(mission.found, terrain), 12, 2)
 
-    def _draw_drone(self, drone, terrain):
-        x, _ = drone.pos
-        self.screen.blit(self.drone, (self.map_x_offset + (x + 0.25) * self.tile_w, self.tile_top(drone.pos, terrain)))
+    def _draw_drone(self, sim, terrain):
+        """Draw the drone between two tiles, blending their screen positions."""
+        start, end, t = sim.drone_visual()
+        x = start[0] + (end[0] - start[0]) * t
+        top = self.tile_top(start, terrain) + (self.tile_top(end, terrain) - self.tile_top(start, terrain)) * t
+        self.screen.blit(self.drone, (self.map_x_offset + (x + 0.25) * self.tile_w, top))
 
     def _draw_status(self, curr_state: str, curr_location: str, percent_map_searched: str, speed: str):
         self.screen.blit(self.font.render(curr_state, True, TEXT_COLOR), (40, 40))
@@ -402,3 +405,4 @@ class Renderer:
         
     def toggle_debug(self):
         self.show_hidden_objects = not (self.show_hidden_objects)
+        

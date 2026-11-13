@@ -240,3 +240,20 @@ def test_unreachable_tiles_are_not_counted_as_searched():
     hidden = {(x, y) for x in range(4, 7) for y in range(7)}
     assert not hidden & sim.mission.searched
 
+
+
+# --- Smooth movement ---
+
+def test_drone_drawn_between_tiles_mid_step():
+    sim = make_sim()
+    sim.send_drone((4, 0))
+    run_for(sim, 0.25)                         # half a step at 2 tiles/s
+    start, end, t = sim.drone_visual()
+    assert (start, end) == ((0, 0), (1, 0))
+    assert sim.drone_draw_pos()[1] == 0
+    assert 0 < sim.drone_draw_pos()[0] < 1     # between the two tiles, not on either
+
+
+def test_drone_drawn_on_its_tile_when_hovering():
+    sim = make_sim()
+    assert sim.drone_visual() == (sim.drone.pos, sim.drone.pos, 0.0)
