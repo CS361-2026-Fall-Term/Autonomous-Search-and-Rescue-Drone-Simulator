@@ -13,6 +13,7 @@ Run with:  python game.py
 """
 
 import os
+import time
 import pygame
 
 from config import (SCREEN_WIDTH, SCREEN_HEIGHT, SIDEBAR_WIDTH, FPS, WINDOW_TITLE,
@@ -37,6 +38,7 @@ class Game:
         self.select_end = None
         self.renderer = Renderer(self.screen, MAP_WIDTH, MAP_HEIGHT, SIDEBAR_WIDTH)
         self.sim = Simulation(MAP_WIDTH, MAP_HEIGHT, seed=seed)
+        self.frame_times = []   # seconds per frame, for the FPS report on exit (PBI-10)        
 
     def handle_events(self):
         for event in pygame.event.get():
@@ -71,7 +73,10 @@ class Game:
                     else:
                         tile = self.renderer.screen_to_tile(event.pos)
                         if tile is not None:
+                            t0 = time.perf_counter()
                             self.sim.push_target([tile])
+                            print(f"[perf] click {tile}: path planned in "
+                                  f"{(time.perf_counter() - t0) * 1000:.1f} ms")
                 elif event.button == 3:
                     tile = self.renderer.screen_to_tile(event.pos)
                     if tile is not None:
@@ -129,12 +134,29 @@ class Game:
             dt = min(self.clock.tick(FPS) / 1000, MAX_FRAME_DT)
 
             self.handle_events()
+            frame_start = time.perf_counter()
             if not self.paused:
                 self.sim.update(dt)
             self.renderer.update(dt, pygame.mouse.get_pos())
+            self.renderer.fps = self.clock.get_fps()
             self.renderer.draw(self.sim,self.selecting, self.select_end)
             pygame.display.flip()
+            self.frame_times.append(time.perf_counter() - frame_start)
+        self.report_fps()
         pygame.quit()
+        
+    def report_fps(self):
+        """Print FPS stats when the game closes, to paste into PBI-10 (#55)."""
+        work = sorted(self.frame_times[60:])   # skip the first second while things warm up
+        if not work:
+            return
+        budget = 1 / FPS
+        slow = sum(1 for t in work if t > budget)
+        print(f"[perf] {len(work)} frames measured")
+        print(f"[perf] work per frame: avg {sum(work) / len(work) * 1000:.1f} ms, "
+              f"worst {work[-1] * 1000:.1f} ms (budget {budget * 1000:.1f} ms)")
+        print(f"[perf] uncapped FPS estimate: {len(work) / sum(work):.0f}")
+        print(f"[perf] frames over budget: {slow} ({slow / len(work):.1%})")    
 
 
 if __name__ == "__main__":
