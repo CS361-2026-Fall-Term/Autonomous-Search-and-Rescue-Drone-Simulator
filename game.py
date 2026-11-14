@@ -105,7 +105,7 @@ class Game:
                         sy,ey = ey,sy
                     if sx > ex:
                         sx,ex = ex,sx
-                    self.sim.push_target([(x,y) for x in range(sx,ex+1) for y in range(sy,ey+1)])  
+                    self.sim.search_box((sx, sy), (ex, ey))
                     self.selecting = None
                     self.select_end = None
 
