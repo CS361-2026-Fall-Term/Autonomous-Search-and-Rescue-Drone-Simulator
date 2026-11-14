@@ -10,7 +10,7 @@ import random
 import math
 import config
 from grid import Grid
-from target_identifier import EMPTY, TREE, MOUNTAIN, BLOCKING_TILES,WATER,SAND
+from target_identifier import EMPTY, TREE, MOUNTAIN, BLOCKING_TILES,WATER,SAND,MOUNTAIN_TOP
 
 # Relative odds of each terrain type when generating a random map.
 TERRAIN_WEIGHTS = {EMPTY: 2, TREE: 1}
@@ -93,6 +93,8 @@ class TerrainMap:
                     self.terrain[i][j] = WATER
                 elif self.elevation[i][j] <= T_RANGE * 0.25 + T_MIN:
                     self.terrain[i][j] = SAND
+                elif self.elevation[i][j] >= T_RANGE * 0.95 + T_MIN:
+                    self.terrain[i][j] = MOUNTAIN_TOP
                 elif self.elevation[i][j] >= T_RANGE * 0.7 + T_MIN:
                     self.terrain[i][j] = MOUNTAIN
                   

@@ -10,7 +10,7 @@ import math
 import pygame
 import config
 from motion import cone_weights, fade_toward, beam_brightness
-from target_identifier import TREE, MOUNTAIN, BIG_MOUNTAIN, BIG_MOUNTAIN_PART,WATER,SAND
+from target_identifier import TREE, MOUNTAIN, BIG_MOUNTAIN, BIG_MOUNTAIN_PART,WATER,SAND,EMPTY,MOUNTAIN_TOP
 
 IMAGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "images")
 
@@ -22,11 +22,11 @@ OBJECT_COLORS = {
 UNKNOWN_COLOR = (250, 220, 60)
 FOUND_COLOR = (255, 255, 255)
 TEXT_COLOR = (50, 50, 50)
-FOV_COLOR = (80, 160, 255, 150) 
+FOV_COLOR = (80, 160, 255, 70) 
 FONT_SIZE = 18
 SELECT_COLOR = (0, 255, 0, 70)
 TARGET_COLOR = (255, 0, 0, 70)
-VISITED_COLOR = (255, 255, 255, 90)
+VISITED_COLOR = (255, 255, 255, 70)
 QUEUED_TARGET_COLOR = (255, 255, 0, 70)
 CONTOUR_COLOR = (40, 40, 40)
 HEADING_COLOR = (255, 90, 20)   # marker showing which way the drone faces
@@ -53,7 +53,8 @@ class Renderer:
         self.map_width = map_width
         self.map_height = map_height
         self.sidebar_width = sidebar_width
-        
+        self.probabilty_map = None
+        self.p_max = None
         self.map_x_offset = sidebar_width
         self.show_hidden_objects = True # Debugging hidden objects (used to be final)
         
@@ -62,7 +63,7 @@ class Renderer:
         #   1:Physical elevation
         #   2:Current Target backlog
         #   3:Visted tiles
-        self.view_modes=[False,True,False,False]
+        self.view_modes=[False,True,False,False,False]
 
         self.tile_w = (screen.get_width() - sidebar_width) // map_width
         self.tile_h = int((screen.get_height()*0.9) / ((map_height + 1) * 0.5))
@@ -184,9 +185,10 @@ class Renderer:
     def draw(self, sim,selecting,select_end,lkp=False):
         self.terrain = sim.terrain
         self._draw_terrain_cached(sim.terrain)
-        self._draw_smooth_fov(sim, sim.terrain)
-        self._draw_objects(sim.mission, sim.terrain)
-        self._draw_drone(sim, sim.terrain)
+        if sim.mission:
+            self._draw_objects(sim.mission, sim.terrain)
+            self._draw_drone(sim, sim.terrain)
+            self._draw_smooth_fov(sim, sim.terrain)
         
         self._draw_sidebar()
         self._draw_buttons(sim.paused)
@@ -197,11 +199,11 @@ class Renderer:
         else:
             self._draw_status('Click Last Known Position',None, None, None)
 
-        if self.view_modes[2]:
+        if self.view_modes[2] and sim.targets:
             self._draw_blank_tile(sim.targets,sim.terrain,QUEUED_TARGET_COLOR)
             if sim.current_target is not None:
                 self._draw_blank_tile([sim.current_target],sim.terrain, TARGET_COLOR)
-        if self.view_modes[3]:
+        if self.view_modes[3] and sim.mission:
             self._draw_blank_tile(list(sim.mission.searched), self.terrain, VISITED_COLOR)
         self._draw_select(selecting,select_end,sim.terrain)
 
@@ -221,14 +223,13 @@ class Renderer:
         #         self.screen.blit(self.select_tile, (x * self.tile_w, (self.row_h*0.5)+self.tile_top((x, y), terrain)))
         
 
-    def _get_elevation_color(self, elevation, lower_bound, upper_bound,sharpness):
+    def _get_elevation_color(self, val,sharpness):
         
-        if upper_bound == lower_bound:
-            return  pygame.Color(0, 255, 0)
+        # if upper_bound == lower_bound:
+        #     return  pygame.Color(0, 255, 0)
             
         # 1. Normalize and clamp between 0.0 and 1.0
-        elevation = max(lower_bound, min(upper_bound, elevation))
-        pct = (elevation - lower_bound) / (upper_bound - lower_bound)
+        pct = val
         
         # 2. Make it Dramatic: Apply a contrast S-curve (Sigmoid-ish)
         # This accelerates the transition away from the center, creating steeper color contrast
@@ -266,14 +267,24 @@ class Renderer:
         return pygame.Color(r,g,b)
 
 
-    def _height_overlaw(self, image, elevation, sharpness=1.5):
+    def _height_overlay(self, image, elevation, sharpness=1.5):
         # Tinting is slow, so each (image, elevation) pair is only tinted once.
-        key = (id(image), elevation)
+        elevation = max(config.MIN_ELEVATION, min(config.MAX_ELEVATION, elevation))
+        norm_elv =  round((elevation - config.MIN_ELEVATION) / (config.MAX_ELEVATION - config.MIN_ELEVATION),3)
+        key = (id(image), norm_elv)
         if key not in self._tint_cache:
-            self._tint_cache[key] = self._tint(image, elevation, sharpness)
+            self._tint_cache[key] = self._tint_img(image, norm_elv, sharpness)
         return self._tint_cache[key]
 
-    def _tint(self, image, elevation, sharpness):
+    def _probability_overlay(self, image, prob, sharpness=1.5):
+            # Tinting is slow, so each (image, elevation) pair is only tinted once.
+            prob =  round(prob / self.p_max,3)
+            key = (id(image), prob)
+            if key not in self._tint_cache:
+                self._tint_cache[key] = self._tint_img(image, prob, sharpness)
+            return self._tint_cache[key]
+
+    def _tint_img(self, image, elevation, sharpness):
         tinted_image = image.copy()
         # filter_color = pygame.Color(0, 0, 255,intensity)
         # if elevation >= 40:
@@ -284,7 +295,7 @@ class Renderer:
         #     filter_color = pygame.Color(255,255,0,intensity)
         # elif elevation >= -10:
         #     filter_color = pygame.Color(0,255,0,intensity)
-        filter_color = self._get_elevation_color(elevation,config.MIN_ELEVATION,config.MAX_ELEVATION,sharpness)
+        filter_color = self._get_elevation_color(elevation,sharpness)
     # 2. Create the color tint layer and set its alpha (transparency)
         ratio = 0.3
         filter_color[0] = int(filter_color[0] + (255 - filter_color[0]) * ratio)
@@ -301,7 +312,7 @@ class Renderer:
         # The key changes when you press Space for a new map
         # It also changes when you press 1 or 2 to change the look
         key = (id(terrain), id(terrain.terrain), id(terrain.elevation),
-               self.view_modes[0], self.view_modes[1])
+               self.view_modes[0], self.view_modes[1],self.view_modes[4])
         if key != self._terrain_cache_key:
             cache = pygame.Surface(self.screen.get_size()).convert()
             cache.blit(self.background, (0, 0))
@@ -309,12 +320,14 @@ class Renderer:
             self._terrain_cache = cache
             self._terrain_cache_key = key
 
+        old_clip = self.screen.get_clip()
+        
+        self.screen.set_clip(None)
         self.screen.blit(self._terrain_cache, (0, 0))
 
         # A tile goes up when the mouse is on it
         # The saved picture does not have that so we draw that column again
         # We also draw the column on the left because big mountains are two tiles wide
-        old_clip = self.screen.get_clip()
         for x in self.lifted_columns:
             strip = pygame.Rect(self.map_x_offset + x * self.tile_w, 0, self.tile_w, self.screen.get_height())
             self.screen.set_clip(strip)
@@ -324,36 +337,40 @@ class Renderer:
 
     def _draw_terrain(self, terrain, surface, use_lift=True, columns=None):
         cols = range(terrain.width) if columns is None else [c for c in columns if 0 <= c < terrain.width]
+        prob = self.probabilty_map is not None
+        codes = {TREE:self.tree,MOUNTAIN:self.mountain,MOUNTAIN_TOP:self.mountain_top,EMPTY:self.base,SAND:self.sand,WATER:self.water}
         for y in range(terrain.height):
             for x in cols:
                 code = terrain.terrain[y][x]
                 left = self.map_x_offset + x * self.tile_w
                 top = self.tile_top((x, y), terrain, use_lift)
+                img = codes[code]
+                if self.view_modes[0]:
+                    img = self._height_overlay(img, terrain.elevation[y][x])
+                if self.view_modes[4]:
+                    if prob:
+                        img = self._probability_overlay(img, self.probabilty_map[y][x])
+                surface.blit(img, (left, top))
 
-                if code == TREE:
-                    surface.blit(self._height_overlaw(self.tree, terrain.elevation[y][x])
-                            if self.view_modes[0] else self.tree, (left, top))
-                elif code == MOUNTAIN:
-                    if terrain.elevation[y][x] > (config.MAX_ELEVATION-config.MIN_ELEVATION) * 0.95 + config.MIN_ELEVATION:
-                        surface.blit(self._height_overlaw(self.mountain_top, terrain.elevation[y][x])
-                            if self.view_modes[0] else self.mountain_top, (left, top))
-                    else:
-
-                        surface.blit(self._height_overlaw(self.mountain, terrain.elevation[y][x])
-                                        if self.view_modes[0] else self.mountain, (left, top))
-                elif code == BIG_MOUNTAIN:
-                    surface.blit(self.big_mountain, (left, top - self.tile_h / 4))
-                elif code == BIG_MOUNTAIN_PART:
-                    pass   # covered by the BIG_MOUNTAIN image
-                elif code == WATER:
-                    surface.blit(self._height_overlaw(self.water, terrain.elevation[y][x])
-                                    if self.view_modes[0] else self.water, (left, top))
-                elif code == SAND:
-                    surface.blit(self._height_overlaw(self.sand, terrain.elevation[y][x])
-                                    if self.view_modes[0] else self.sand, (left, top))
-                else:
-                    surface.blit(self._height_overlaw(self.base, terrain.elevation[y][x])
-                                    if self.view_modes[0] else self.base, (left, top))
+                # if code == TREE:
+                #     surface.blit(self._height_overlaw(self.tree, terrain.elevation[y][x])
+                #             if self.view_modes[0] else self.tree, (left, top))
+                # elif code == MOUNTAIN:
+                #         surface.blit(self._height_overlaw(self.mountain, terrain.elevation[y][x])
+                #                         if self.view_modes[0] else self.mountain, (left, top))
+                # elif code == BIG_MOUNTAIN:
+                #     surface.blit(self.big_mountain, (left, top - self.tile_h / 4))
+                # elif code == BIG_MOUNTAIN_PART:
+                #     pass   # covered by the BIG_MOUNTAIN image
+                # elif code == WATER:
+                #     surface.blit(self._height_overlaw(self.water, terrain.elevation[y][x])
+                #                     if self.view_modes[0] else self.water, (left, top))
+                # elif code == SAND:
+                #     surface.blit(self._height_overlaw(self.sand, terrain.elevation[y][x])
+                #                     if self.view_modes[0] else self.sand, (left, top))
+                # else:
+                #     surface.blit(self._height_overlaw(self.base, terrain.elevation[y][x])
+                #                     if self.view_modes[0] else self.base, (left, top))
                 
                 # if terrain.contours[y][x]:
                 #     mid = top + self.row_h / 2
@@ -383,7 +400,7 @@ class Renderer:
             self.cone_alpha[cell] = alpha
             x, y = cell
             shade = self.fov_shades[round(alpha * top_level)]
-            self.screen.blit(shade, (self.map_x_offset + x * self.tile_w, self.tile_top(cell, terrain)))
+            self.screen.blit(shade, (self.map_x_offset + x * self.tile_w, (self.row_h*0.5)+self.tile_top(cell, terrain)))
 
     def _draw_fov(self, cells, terrain):
         """Shade the tiles in the drone's current view cone."""

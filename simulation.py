@@ -29,7 +29,7 @@ class Drone:
         self.idle_time = 0.0     # seconds hovering with no route
         self.ease_in = False     # current flight starts from rest
         self.ease_out = False    # current flight ends at a stop
-
+    
     @property
     def moving(self) -> bool:
         return self.route is not None
@@ -56,11 +56,10 @@ class Simulation:
         self.targets = []
         self.current_target = None
         self.paused = False   # set by the pause button in game.py
-
+        self.lkp = None
         self.grid = None
         self.mission = None
-        self.new_mission()
-
+        self.probability_map = None
     # --- Mission setup ---
 
     def new_mission(self, objects: dict = None):
@@ -78,11 +77,11 @@ class Simulation:
         self.unreachable = set()   # tiles autonomous search could not reach
 
         self.grid = self.terrain.to_nav_grid()
+        self.probability_map = build_probability_map(self.terrain.terrain, self.terrain.elevation,self.lkp)
         if objects is None:
-            objects = place_objects(self.terrain.terrain, exclude=[self.drone.pos],
-                                    seed=self.rng.randrange(2**32))
-        probability = build_probability_map(self.terrain.terrain, self.terrain.elevation)
-        self.mission = Mission(self.terrain.terrain, objects, probability=probability)
+                objects = place_objects(self.terrain.terrain, exclude=[self.drone.pos],
+                                        seed=self.rng.randrange(2**32),probability=self.probability_map)
+        self.mission = Mission(self.terrain.terrain, objects, probability=self.probability_map)
         self.log(f"Objects placed: {objects}")
 
         self.drone.angle = HEADING_ANGLES[self.mission.heading]   # new mission: face the start heading
@@ -93,10 +92,14 @@ class Simulation:
         """Generate a new random map and start a new mission on it."""
         self.terrain.randomize()
         self.drone.pos = self.start
+        self.mission = None
+
+    def post_lkp_setup(self, lkp):
+        self.lkp = lkp
         self.new_mission()
 
     # --- Operator input ---
-
+    
 
     def clear_targets(self):
         self.targets = []
