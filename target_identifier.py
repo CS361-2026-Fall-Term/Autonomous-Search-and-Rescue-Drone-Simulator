@@ -20,7 +20,7 @@ WATER = 5
 SAND = 6
 MOUNTAIN_TOP = 7
 
-BLOCKING_TILES = {BIG_MOUNTAIN, BIG_MOUNTAIN_PART}
+BLOCKING_TILES = {MOUNTAIN, BIG_MOUNTAIN, BIG_MOUNTAIN_PART}
 
 # Visibility rules
 TREE_FACTOR = 0.5         # each tree in the way halves visibility
@@ -373,7 +373,7 @@ def place_objects(grid, counts: dict = None, exclude=(), seed=None, probability=
         raise ValueError("Not enough free tiles to place all objects")
 
     if probability is not None and counts.get("Person", 0) > 0:
-        weights = [probability[y][x] for x, y in free_cells]
+        weights = [probability[x][y] for x, y in free_cells]
 
         if sum(weights) <= 0:
             raise ValueError("No valid cells have positive probability")
@@ -383,7 +383,7 @@ def place_objects(grid, counts: dict = None, exclude=(), seed=None, probability=
             weights=weights,
             k=1
         )[0]
-
+        
         free_cells.remove(person_cell)
 
     else:
