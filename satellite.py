@@ -17,6 +17,10 @@ from target_identifier import (WATER, SAND, TREE, MOUNTAIN, MOUNTAIN_TOP,
                                BIG_MOUNTAIN, BIG_MOUNTAIN_PART)
 from world import WATER_LEVEL
 
+# Sizes below are in pixels at this tile size; other tile sizes scale them,
+# so a bigger window gets a more detailed map rather than a stretched one.
+REFERENCE_TILE_PX = 15
+
 # Land cover layers, in this order. Any tile code not listed counts as grass.
 WATER_C, SAND_C, GRASS_C, FOREST_C, ROCK_C, SNOW_C = range(6)
 TILE_COVER = {WATER: WATER_C, SAND: SAND_C, TREE: FOREST_C, MOUNTAIN: ROCK_C,
@@ -205,12 +209,13 @@ def lit_from_north_west(dx: np.ndarray, dy: np.ndarray) -> np.ndarray:
     return facing / sun[2]
 
 
-def hillshade(height: np.ndarray) -> np.ndarray:
+def hillshade(height: np.ndarray, px_scale: float = 1.0) -> np.ndarray:
     """
     Brightness multiplier per pixel: 1 on flat ground, brighter on slopes facing
-    the north-west sun, darker on slopes facing away.
+    the north-west sun, darker on slopes facing away. px_scale is the tile size
+    relative to REFERENCE_TILE_PX, so slopes look the same at any size.
     """
-    dy, dx = np.gradient(height * HEIGHT_EXAGGERATION)
+    dy, dx = np.gradient(height * HEIGHT_EXAGGERATION * px_scale)
     return np.clip(1 + HILLSHADE_STRENGTH * (lit_from_north_west(dx, dy) - 1), DARKEST_SHADE, 1.4)
 
 
@@ -221,7 +226,7 @@ def occlusion(height: np.ndarray, spread_px: int) -> np.ndarray:
     return 1 + OCCLUSION * np.tanh(relative)
 
 
-def contour_alpha(height: np.ndarray) -> np.ndarray:
+def contour_alpha(height: np.ndarray, px_scale: float = 1.0) -> np.ndarray:
     """
     Opacity of contour lines at each pixel. Lines follow every CONTOUR_INTERVAL of
     height and keep an even pixel width on gentle and steep slopes alike.
@@ -229,7 +234,7 @@ def contour_alpha(height: np.ndarray) -> np.ndarray:
     """
     dy, dx = np.gradient(height)
     slope = np.hypot(dx, dy)                              # height change per pixel
-    fade_on_flat = np.clip(slope / FLAT_SLOPE, 0, 1)
+    fade_on_flat = np.clip(slope * px_scale / FLAT_SLOPE, 0, 1)
     slope = np.maximum(slope, 1e-6)
     level = np.round(height / CONTOUR_INTERVAL)
     pixels_away = np.abs(height - level * CONTOUR_INTERVAL) / slope
@@ -244,42 +249,44 @@ def contour_layer(codes, elevation, tile_w: int, tile_h: int) -> np.ndarray:
     codes = np.asarray(codes)
     water = upsample((codes == WATER).astype(np.float32),
                      pixel_coords(codes.shape[0], tile_h), pixel_coords(codes.shape[1], tile_w))
-    alpha = contour_alpha(terrain_height(elevation, tile_w, tile_h)) * (1 - np.clip(water * 2, 0, 1))
+    height = terrain_height(elevation, tile_w, tile_h)
+    alpha = contour_alpha(height, tile_w / REFERENCE_TILE_PX) * (1 - np.clip(water * 2, 0, 1))
     return (alpha * 255).astype(np.uint8)
 
 
-def crown_heights(density: np.ndarray, rng) -> np.ndarray:
+def crown_heights(density: np.ndarray, rng, px_scale: float = 1.0) -> np.ndarray:
     """
     Round tree crowns as a height field (0 = ground, up to 1 at a crown's top).
     The map is split into small cells; each cell may hold one crown at a random
     spot with a random size, with a chance set by `density` (0-1) there.
     """
     rows, cols = density.shape
-    s = CROWN_SPACING
+    s = CROWN_SPACING * px_scale
     cell_rows, cell_cols = int(rows / s) + 2, int(cols / s) + 2
     spot_y = (np.arange(cell_rows)[:, None] + rng.random((cell_rows, cell_cols))) * s
     spot_x = (np.arange(cell_cols)[None, :] + rng.random((cell_rows, cell_cols))) * s
     radius = rng.uniform(*CROWN_SIZE, (cell_rows, cell_cols)) * s
     at_spot = density[np.clip(spot_y.astype(int), 0, rows - 1), np.clip(spot_x.astype(int), 0, cols - 1)]
     present = rng.random((cell_rows, cell_cols)) < at_spot
+    # Per cell: spot y, spot x, and 1 / radius^2 (huge where there is no crown, so it adds nothing).
+    crowns = np.stack([spot_y, spot_x, np.where(present, 1 / radius ** 2, 1e9)]).astype(np.float32)
 
     py = np.arange(rows, dtype=np.float32)[:, None] + 0.5
     px = np.arange(cols, dtype=np.float32)[None, :] + 0.5
-    cy = (py // s).astype(int)
-    cx = (px // s).astype(int)
+    cy = (py[:, 0] // s).astype(int)
+    cx = (px[0] // s).astype(int)
     height = np.zeros((rows, cols), dtype=np.float32)
     for dy in (-1, 0, 1):                       # a crown can reach into neighboring cells
+        by_row = np.take(crowns, np.clip(cy + dy, 0, cell_rows - 1), axis=1)
         for dx in (-1, 0, 1):
-            r = np.clip(cy + dy, 0, cell_rows - 1)
-            c = np.clip(cx + dx, 0, cell_cols - 1)
-            dist_sq = (py - spot_y[r, c]) ** 2 + (px - spot_x[r, c]) ** 2
-            dome = np.sqrt(np.clip(1 - dist_sq / radius[r, c] ** 2, 0, 1))
-            height = np.maximum(height, dome * present[r, c])
-    return height
+            sy, sx, inv_r2 = np.take(by_row, np.clip(cx + dx, 0, cell_cols - 1), axis=2)
+            dome = 1 - ((py - sy) ** 2 + (px - sx) ** 2) * inv_r2
+            np.maximum(height, dome, out=height)
+    return np.sqrt(height)
 
 
 def trees(forest: np.ndarray, meadow: np.ndarray, moisture: np.ndarray,
-          patches: np.ndarray, rng) -> tuple:
+          patches: np.ndarray, rng, px_scale: float = 1.0) -> tuple:
     """
     Individual tree crowns. Returns (coverage 0-1 per pixel, crown colors, shadow 0-1 per pixel).
     Crowns are dense inside forests, thin out at their edges, and stand alone
@@ -287,17 +294,18 @@ def trees(forest: np.ndarray, meadow: np.ndarray, moisture: np.ndarray,
     shaded on the other, and casts a short shadow to the south-east.
     """
     density = FOREST_DENSITY * smoothstep(0.05, 0.6, forest) + MEADOW_TREES * meadow * moisture
-    height = crown_heights(density, rng)
+    height = crown_heights(density, rng, px_scale)
     coverage = smoothstep(0.0, 0.25, height)
 
-    dy, dx = np.gradient(height * CROWN_RELIEF)
+    dy, dx = np.gradient(height * CROWN_RELIEF * px_scale)
     shade = np.clip(lit_from_north_west(dx, dy), 0.55, 1.35)
     color = mix(DRY_CANOPY, WET_CANOPY, moisture)
     color = color + (np.asarray(LIGHT_CANOPY, dtype=np.float32) - color) * np.clip(patches, 0, 1)[..., None] * 0.6
     color = color * shade[..., None]
 
     shadow = np.zeros_like(coverage)
-    shadow[2:, 1:] = coverage[:-2, :-1]                        # cast toward the south-east
+    down, right = max(1, round(2 * px_scale)), max(1, round(px_scale))   # cast toward the south-east
+    shadow[down:, right:] = coverage[:-down, :-right]
     return coverage, color, shadow
 
 
@@ -325,10 +333,12 @@ def bake(codes, elevation, moisture, tile_w: int, tile_h: int, seed: int = 0) ->
     m = upsample(np.asarray(moisture, dtype=np.float32), row_coords, col_coords)
     weights = cover_weights(codes, row_coords, col_coords, tile_w, rng)
 
-    patches = fractal_noise(shape, (64, 32, 16), rng)        # broad variation in color
-    detail = fractal_noise(shape, (6, 3, 1.5), rng)          # fine grain
-    ridges = 1 - np.abs(fractal_noise(shape, (16, 8, 4, 2), rng))
-    hue = fractal_noise(shape, (12, 6), rng)                 # meadow color shifts
+    k = tile_w / REFERENCE_TILE_PX
+    cells = lambda *sizes: tuple(size * k for size in sizes)
+    patches = fractal_noise(shape, cells(64, 32, 16), rng)    # broad variation in color
+    detail = fractal_noise(shape, cells(6, 3, 1.5), rng)      # fine grain
+    ridges = 1 - np.abs(fractal_noise(shape, cells(16, 8, 4, 2), rng))
+    hue = fractal_noise(shape, cells(12, 6), rng)             # meadow color shifts
     near_water = box_blur(weights[WATER_C], tile_w // 2)
 
     # Ground color of each cover.
@@ -354,20 +364,20 @@ def bake(codes, elevation, moisture, tile_w: int, tile_h: int, seed: int = 0) ->
     image *= (1 + land * (MOTTLE * patches + GRAIN * detail))[..., None]
 
     # Eroded relief on rock and snow: each gully lit on one side, shaded on the other.
-    gy, gx = np.gradient(ridges * ROCK_RELIEF)
+    gy, gx = np.gradient(ridges * ROCK_RELIEF * k)
     rock_light = np.clip(lit_from_north_west(gx, gy), 0.5, 1.4)
     snow_light = np.minimum(rock_light, 1.05)   # snow is already bright: shade it, don't blow it out
     image *= (1 + weights[ROCK_C] * (rock_light - 1) + weights[SNOW_C] * (snow_light - 1))[..., None]
 
     # Tree crowns and their shadows.
-    coverage, canopy, shadow = trees(weights[FOREST_C], weights[GRASS_C], m, patches, rng)
+    coverage, canopy, shadow = trees(weights[FOREST_C], weights[GRASS_C], m, patches, rng, k)
     image *= (1 - (1 - TREE_SHADOW) * shadow * (1 - coverage))[..., None]
     image = image * (1 - coverage[..., None]) + canopy * coverage[..., None]
 
     # Sunlight and shade. Water is drawn flat, the way a lake looks from above.
     water_surface = low + WATER_LEVEL * (high - low)
     flat_water = height * land + water_surface * weights[WATER_C]
-    light = hillshade(flat_water) * occlusion(flat_water, OCCLUSION_SPREAD * tile_w)
+    light = hillshade(flat_water, k) * occlusion(flat_water, OCCLUSION_SPREAD * tile_w)
     light = np.where(weights[SNOW_C] > 0, np.minimum(light, 1 + (light - 1) * 0.4), light)   # no glowing snow
     image *= light[..., None]
 

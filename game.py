@@ -12,16 +12,21 @@ Controls:
     Space               generate a new map and start a new mission
     Esc                 quit
 
+The window can be resized or maximized.
+
 Run with:  python game.py
 """
 
+import ctypes
 import os
+import sys
 import time
 import pygame
 
 from config import (SCREEN_WIDTH, SCREEN_HEIGHT, SIDEBAR_WIDTH, FPS, WINDOW_TITLE,
                     MAP_WIDTH, MAP_HEIGHT, MAX_FRAME_DT)
 from renderer import Renderer, IMAGE_DIR
+from sidebar import MIN_HEIGHT
 from simulation import Simulation
 
 # Number keys that switch map layers on and off (see Renderer.views).
@@ -35,26 +40,78 @@ VIEW_KEYS = {
 }
 
 
+MIN_WINDOW = (720, MIN_HEIGHT)   # points; smaller than this, the panel and map get cramped
+
+
+def use_real_pixels() -> float:
+    """
+    On Windows with display scaling (e.g. 125%), an app that doesn't say it
+    handles high-DPI screens gets drawn small and then stretched, which blurs
+    everything. Say we handle it, so the window gets real pixels.
+    Returns the screen's scale (1.0 at 100%, 1.25 at 125%, ...) for sizing the UI.
+    """
+    if sys.platform != "win32":
+        return 1.0
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)   # per-monitor DPI aware
+    except (AttributeError, OSError):
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()     # older Windows
+        except (AttributeError, OSError):
+            return 1.0
+    try:
+        return ctypes.windll.user32.GetDpiForSystem() / 96
+    except (AttributeError, OSError):
+        return 1.0
+
+
 class Game:
     """Owns the window and main loop: input -> simulation update -> render."""
 
     def __init__(self, seed=None):
+        self.ui_scale = use_real_pixels()   # before pygame opens the window
         pygame.init()
         pygame.display.set_caption(WINDOW_TITLE)
         pygame.display.set_icon(pygame.image.load(os.path.join(IMAGE_DIR, "icon.png")))
-        self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
+        self.screen = pygame.display.set_mode(self.start_size(), pygame.RESIZABLE)
+        self.set_minimum_size()
         self.clock = pygame.time.Clock()
         self.running = True
         self.paused = False
         self.probability_map = None
         self.selecting = None
         self.select_end = None
-        self.renderer = Renderer(self.screen, MAP_WIDTH, MAP_HEIGHT, SIDEBAR_WIDTH)
+        self.renderer = Renderer(self.screen, MAP_WIDTH, MAP_HEIGHT, SIDEBAR_WIDTH,
+                                 ui_scale=self.ui_scale, background_bake=True)
         self.sim = Simulation(MAP_WIDTH, MAP_HEIGHT, seed=seed)
-        self.frame_times = []   # seconds per frame, for the FPS report on exit (PBI-10)        
+        self.frame_times = []   # seconds per frame, for the FPS report on exit (PBI-10)
+
+    def start_size(self) -> tuple:
+        """The usual window size, scaled for the screen, but never taller or wider than 90% of it."""
+        desktop_w, desktop_h = pygame.display.get_desktop_sizes()[0]
+        w, h = SCREEN_WIDTH * self.ui_scale, SCREEN_HEIGHT * self.ui_scale
+        fit = min(1.0, 0.9 * desktop_w / w, 0.9 * desktop_h / h)
+        return round(w * fit), round(h * fit)
+
+    def set_minimum_size(self):
+        try:   # pygame 2.5+
+            window = pygame.Window.from_display_module()
+            window.minimum_size = tuple(round(v * self.ui_scale) for v in MIN_WINDOW)
+        except (AttributeError, pygame.error):
+            pass
+
+    def handle_window_event(self, event) -> bool:
+        """Window resized or maximized: lay the screen out again. Returns True if handled."""
+        if event.type != pygame.VIDEORESIZE:
+            return False
+        self.screen = pygame.display.get_surface()
+        self.renderer.resize(self.screen)
+        return True
 
     def handle_events(self):
         for event in pygame.event.get():
+            if self.handle_window_event(event):
+                continue
             if event.type == pygame.QUIT:
                 self.running = False
             elif event.type == pygame.KEYDOWN:
@@ -121,6 +178,8 @@ class Game:
             self.renderer.update(dt, pygame.mouse.get_pos())
             self.renderer.draw(self.sim,self.selecting, self.select_end,True)
             for event in pygame.event.get():
+                if self.handle_window_event(event):
+                    continue
                 if event.type == pygame.MOUSEBUTTONDOWN:
                     if event.button == 1:
                         tile = self.renderer.screen_to_tile(event.pos)
@@ -157,6 +216,7 @@ class Game:
             pygame.display.flip()
             self.frame_times.append(time.perf_counter() - frame_start)
         self.report_fps()
+        self.renderer.close()
         pygame.quit()
         
     def report_fps(self):

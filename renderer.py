@@ -2,12 +2,16 @@
 Pygame drawing for the simulation. Reads simulation state; never changes it.
 
 The map is a flat, top-down satellite-style picture (see satellite.py). It is
-painted once per map and cached on one surface, so each frame only blits that
-surface and draws the moving parts on top: view cone, route, objects, drone.
+painted once per map and window size, and cached on one surface, so each
+frame only blits that surface and draws the moving parts on top: view cone,
+route, objects, drone. The window can be resized or maximized at any time;
+resize() lays everything out again for the new size.
 """
 
 import os
 import math
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pygame
@@ -15,29 +19,30 @@ import pygame
 import config
 import satellite
 from motion import cone_weights, fade_toward, beam_brightness
-from sidebar import Sidebar
+from sidebar import Sidebar, MIN_HEIGHT, aa_circle, make_font
 
 IMAGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "images")
 
-# Overlay colors, picked to stand out on greens, browns, blues, and snow alike.
-FOV_COLOR = (120, 210, 255, 110)      # light cyan beam
-SELECT_COLOR = (80, 255, 120)         # area being dragged
-TARGET_COLOR = (255, 60, 60)          # current operator target
-QUEUED_TARGET_COLOR = (255, 220, 0)   # queued operator targets
-VISITED_COLOR = (255, 255, 255)       # tiles the camera has covered
-HOVER_COLOR = (255, 255, 255)         # tile under the mouse
+# Overlay colors: Google's blue, red, yellow, and white, which read on any terrain.
+GOOGLE_BLUE = (26, 115, 232)
+GOOGLE_RED = (234, 67, 53)
+GOOGLE_YELLOW = (251, 188, 4)
+WHITE = (255, 255, 255)
+FOV_COLOR = (66, 133, 244, 100)       # view cone, like the beam on Google Maps' location dot
+SELECT_COLOR = GOOGLE_BLUE            # area being dragged
+TARGET_COLOR = GOOGLE_RED             # current operator target
+QUEUED_TARGET_COLOR = GOOGLE_YELLOW   # queued operator targets
+VISITED_COLOR = WHITE                 # tiles the camera has covered
+HOVER_COLOR = WHITE                   # tile under the mouse
 FILL_ALPHA = 80                       # see-through fill of target, selection, and visited tiles
-ROUTE_COLOR = (255, 40, 200)          # magenta: almost never seen in nature, so it reads anywhere
-ROUTE_CASING = (20, 20, 20)           # dark edge so the route also reads on light ground
-ROUTE_WIDTH = 3                       # pixels, plus 1 pixel of casing on each side
-HEADING_COLOR = (255, 120, 20)        # marker showing which way the drone faces
-OUTLINE_COLOR = (20, 20, 20)
-MAP_FRAME_COLOR = (60, 66, 75)
-MAP_MARGIN = 16                       # pixels between the map and the window edge
-DRONE_HALO_ALPHA = 120                # dark disc under the drone so it reads on light ground
+ROUTE_COLOR = GOOGLE_BLUE             # planned route, like a Google Maps route
+ROUTE_CASING = WHITE                  # light edge so the route also reads on dark forest
+PIN_DOT = (165, 14, 14)               # dark center of the destination pin
+DRONE_HALO = (66, 133, 244, 70)       # light blue disc under the drone
 SHADOW_OFFSET = (3, 4)                # pixels; the sun is in the north-west, so shadows fall south-east
 SHADOW_ALPHA = 110
 TINT_ALPHA = 150                      # opacity of the elevation / probability color layers
+RESIZE_SETTLE = 0.3                   # seconds a new window size must last before the map is repainted
 
 DRONE_IMAGE_FACING = 90         # direction the drone image faces as drawn (90 = north): its wide side is the front
 DRONE_WIDTH_TILES = 1.6         # drone image width, in tiles; height keeps the image's own proportions
@@ -54,7 +59,7 @@ EXCLUSIVE_VIEWS = {"elevation": "probability", "probability": "elevation"}   # b
 def load_image(name: str, size: tuple, alpha: bool = True) -> pygame.Surface:
     image = pygame.image.load(os.path.join(IMAGE_DIR, name))
     image = image.convert_alpha() if alpha else image.convert()
-    return pygame.transform.smoothscale(image, (round(size[0]), round(size[1])))
+    return pygame.transform.smoothscale(image, (max(1, round(size[0])), max(1, round(size[1]))))
 
 
 def load_icon(name: str, height: float) -> pygame.Surface:
@@ -84,30 +89,78 @@ def gradient_color(value: float, sharpness: float = 1.5) -> tuple:
     return (255, int(255 * (1 - f)), 0)   # yellow to red
 
 
+def paint_map(codes, elevation, moisture, tile: int, seed: int) -> tuple:
+    """The slow part of drawing a map (numpy only, safe to run on another thread)."""
+    rgb = satellite.bake(codes, elevation, moisture, tile, tile, seed=seed)
+    contours = satellite.contour_layer(codes, elevation, tile, tile)
+    return rgb, contours
+
+
 class Renderer:
-    def __init__(self, screen: pygame.Surface, map_width: int, map_height: int, sidebar_width: int):
-        self.screen = screen
+    def __init__(self, screen: pygame.Surface, map_width: int, map_height: int, sidebar_width: int,
+                 ui_scale: float = 1.0, background_bake: bool = False):
+        """
+        Args:
+            sidebar_width: Panel width in points; multiplied by ui_scale.
+            ui_scale: Screen DPI scale (1.25 at 125% display scaling), so text and
+                controls are drawn sharp and at the same physical size.
+            background_bake: Paint new maps on a worker thread so the window never
+                freezes; a placeholder shows until the picture is ready.
+        """
         self.map_width = map_width
         self.map_height = map_height
-        self.sidebar_width = sidebar_width
+        self.sidebar_points = sidebar_width
+        self.ui_scale = ui_scale
         self.probability_map = None   # set by game.py once the last known position is picked
         self.p_max = None
         self.show_hidden_objects = True   # Debug button: show objects the drone hasn't found yet
         self.views = {name: name in VIEWS_ON_AT_START for name in VIEWS}
 
-        # Square tiles, with the map centered in the space right of the sidebar.
-        area_w = screen.get_width() - sidebar_width - 2 * MAP_MARGIN
-        area_h = int(screen.get_height() * 0.9)
-        self.tile_w = self.tile_h = min(area_w // map_width, area_h // map_height)
-        self.map_x_offset = sidebar_width + MAP_MARGIN + (area_w - self.tile_w * map_width) // 2
-        self.map_y_offset = (screen.get_height() - self.tile_h * map_height) // 2
-        self.map_rect = pygame.Rect(self.map_x_offset, self.map_y_offset,
-                                    self.tile_w * map_width, self.tile_h * map_height)
-
         self.hovered = None    # tile under the mouse, set in update()
         self.frame_dt = 0.0    # seconds since the last frame, set in update()
         self.fps = 0.0         # game.py puts the FPS here so we can show it
         self.mouse_pos = (0, 0)
+        self.cone_alpha = {}   # tile -> current cone shade (0 to 1), eased over time
+
+        # PBI-10: the map is painted once and saved here. Painted again only when it changes.
+        self._satellite = None        # satellite picture of the current map
+        self._contours = None         # contour lines of the current map, see-through
+        self._satellite_key = None
+        self._backdrop = None         # whole window: panel, map, and any tint or contour layer
+        self._backdrop_key = None
+        self._painter = ThreadPoolExecutor(max_workers=1) if background_bake else None
+        self._pending = None          # (satellite key, future) while a map is being painted
+
+        raw_drone = pygame.image.load(os.path.join(IMAGE_DIR, "drone.png"))
+        self._drone_aspect = raw_drone.get_height() / raw_drone.get_width()
+        self.resize(screen)
+
+    def close(self):
+        """Stop the painting thread (call when the game quits)."""
+        if self._painter is not None:
+            self._painter.shutdown(wait=False, cancel_futures=True)
+
+    # --- Layout ---
+
+    def resize(self, screen: pygame.Surface):
+        """Lay everything out for the window's current size."""
+        self.screen = screen
+        width, height = screen.get_size()
+        panel_w = min(round(self.sidebar_points * self.ui_scale), width // 2)
+
+        # Square tiles, as big as fit right of the panel; the map is centered there.
+        area = pygame.Rect(panel_w, 0, width - panel_w, height)
+        self.tile_w = self.tile_h = max(4, min(area.width // self.map_width, area.height // self.map_height))
+        self.map_rect = pygame.Rect(0, 0, self.tile_w * self.map_width, self.tile_h * self.map_height)
+        self.map_rect.center = area.center
+        self.map_x_offset, self.map_y_offset = self.map_rect.topleft
+
+        # On a short window the panel shrinks to fit rather than running off the bottom.
+        self.panel = Sidebar(panel_w, height, min(self.ui_scale, height / MIN_HEIGHT))
+        self.debug_button_hb = self.panel.debug_rect     # button hit boxes, used by game.py
+        self.pause_button_hb = self.panel.pause_rect
+        self.reset_button_hb = self.panel.reset_rect
+        self.loading_font = make_font(round(14 * self.ui_scale))
 
         icon_h = self.tile_h * ICON_HEIGHT_TILES
         self.obj_images = {
@@ -118,18 +171,16 @@ class Renderer:
         self.question_op = load_icon("question.png", icon_h)
         self.question_tp = load_icon("question.png", icon_h)
         self.question_tp.set_alpha(160)   # partially transparent
-        self.icon_shadow = pygame.Surface((self.tile_w, self.tile_h // 2), pygame.SRCALPHA)
+        self.icon_shadow = pygame.Surface((self.tile_w, max(1, self.tile_h // 2)), pygame.SRCALPHA)
         pygame.draw.ellipse(self.icon_shadow, (0, 0, 0, SHADOW_ALPHA), self.icon_shadow.get_rect())
 
-        raw_drone = pygame.image.load(os.path.join(IMAGE_DIR, "drone.png"))
         drone_w = self.tile_w * DRONE_WIDTH_TILES
-        drone_h = drone_w * raw_drone.get_height() / raw_drone.get_width()   # keep proportions
-        self.drone = load_image("drone.png", (drone_w, drone_h))
+        self.drone = load_image("drone.png", (drone_w, drone_w * self._drone_aspect))
         self.rotated_drones = {}   # angle -> (rotated drone image, its shadow), filled as needed
-        self.drone_radius = drone_w / 2 + 1
-        size = int(self.drone_radius * 2) + 2
+        self.drone_radius = drone_w / 2 + 2
+        size = int(self.drone_radius * 2) + 4
         self.drone_halo = pygame.Surface((size, size), pygame.SRCALPHA)
-        pygame.draw.circle(self.drone_halo, (0, 0, 0, DRONE_HALO_ALPHA), (size / 2, size / 2), self.drone_radius)
+        aa_circle(self.drone_halo, DRONE_HALO, (size / 2, size / 2), self.drone_radius)
 
         # View cone shades from transparent to full FOV_COLOR (32 levels, so fades look smooth).
         self.fov_shades = []
@@ -137,20 +188,12 @@ class Renderer:
             shade = pygame.Surface((self.tile_w, self.tile_h), pygame.SRCALPHA)
             shade.fill((*FOV_COLOR[:3], round(FOV_COLOR[3] * level / (FOV_SHADE_LEVELS - 1))))
             self.fov_shades.append(shade)
-        self.cone_alpha = {}   # tile -> current cone shade (0 to 1), eased over time
         self.tile_fills = {}   # color -> see-through tile-sized surface
 
-        self.panel = Sidebar(sidebar_width, screen.get_height())
-        self.debug_button_hb = self.panel.debug_rect     # button hit boxes, used by game.py
-        self.pause_button_hb = self.panel.pause_rect
-        self.reset_button_hb = self.panel.reset_rect
-
-        # PBI-10: the map is painted once and saved here. Painted again only when it changes.
-        self._satellite = None        # satellite picture of the current map
-        self._contours = None         # contour lines of the current map, see-through
-        self._satellite_key = None
-        self._backdrop = None         # whole screen: panel, map, and any tint or contour layer
+        self.line_w = max(1, round(self.ui_scale))
+        self.route_w = max(3, round(self.tile_w * 0.25))
         self._backdrop_key = None
+        self._resized_at = time.perf_counter()
 
     # --- Views ---
 
@@ -221,24 +264,20 @@ class Renderer:
     # --- Map picture (cached) ---
 
     def _get_backdrop(self, terrain) -> pygame.Surface:
-        """Background, satellite map, and tint layer, combined once and reused every frame."""
-        satellite_key = (id(terrain), terrain.version, id(terrain.terrain))
+        """Panel, satellite map, and tint and contour layers, combined once and reused every frame."""
+        satellite_key = (id(terrain), terrain.version, id(terrain.terrain), self.tile_w)
         if satellite_key != self._satellite_key:
-            rgb = satellite.bake(terrain.terrain, terrain.elevation, terrain.moisture,
-                                 self.tile_w, self.tile_h, seed=terrain.texture_seed)
-            self._satellite = pygame.surfarray.make_surface(rgb.swapaxes(0, 1)).convert()
-            alpha = satellite.contour_layer(terrain.terrain, terrain.elevation, self.tile_w, self.tile_h)
-            self._contours = pygame.Surface(self.map_rect.size, pygame.SRCALPHA)
-            self._contours.fill(satellite.CONTOUR_COLOR)
-            pygame.surfarray.pixels_alpha(self._contours)[:] = alpha.swapaxes(0, 1)
-            self._satellite_key = satellite_key
+            same_map = self._satellite_key is not None and self._satellite_key[:3] == satellite_key[:3]
+            settling = same_map and time.perf_counter() - self._resized_at < RESIZE_SETTLE
+            if settling or not self._paint_satellite(terrain, satellite_key):
+                return self._placeholder_backdrop(stretch_old=same_map)
 
         tint = None
         if self.views["elevation"]:
             tint = "elevation"
         elif self.views["probability"] and self.probability_map is not None:
             tint = "probability"
-        key = (satellite_key, tint, id(self.probability_map), self.views["contours"])
+        key = (satellite_key, tint, id(self.probability_map), self.views["contours"], self.screen.get_size())
         if key != self._backdrop_key:
             backdrop = pygame.Surface(self.screen.get_size()).convert()
             self.panel.draw_static(backdrop)
@@ -253,10 +292,53 @@ class Renderer:
                               self.map_rect.topleft)
             if self.views["contours"]:
                 backdrop.blit(self._contours, self.map_rect.topleft)
-            pygame.draw.rect(backdrop, MAP_FRAME_COLOR, self.map_rect.inflate(2, 2), 1)
+            self.panel.draw_shadow(backdrop)
             self._backdrop = backdrop
             self._backdrop_key = key
         return self._backdrop
+
+    def _paint_satellite(self, terrain, key) -> bool:
+        """
+        Make the satellite picture for key. Returns False if it is still being
+        painted on the worker thread (try again next frame).
+        """
+        if self._painter is None:
+            result = paint_map(terrain.terrain, terrain.elevation, terrain.moisture,
+                               self.tile_w, terrain.texture_seed)
+        else:
+            if self._pending is None or self._pending[0] != key:
+                snapshot = (np.array(terrain.terrain), np.array(terrain.elevation),
+                            np.array(terrain.moisture), self.tile_w, terrain.texture_seed)
+                self._pending = (key, self._painter.submit(paint_map, *snapshot))
+            if not self._pending[1].done():
+                return False
+            result = self._pending[1].result()
+            self._pending = None
+
+        rgb, alpha = result
+        self._satellite = pygame.surfarray.make_surface(rgb.swapaxes(0, 1)).convert()
+        self._contours = pygame.Surface(self._satellite.get_size(), pygame.SRCALPHA)
+        self._contours.fill(satellite.CONTOUR_COLOR)
+        pygame.surfarray.pixels_alpha(self._contours)[:] = alpha.swapaxes(0, 1)
+        self._satellite_key = key
+        self._backdrop_key = None
+        return True
+
+    def _placeholder_backdrop(self, stretch_old: bool) -> pygame.Surface:
+        """
+        Shown while the map is being painted: the old picture stretched to the
+        new size (after a resize), or "Loading map" (for a new map).
+        """
+        backdrop = pygame.Surface(self.screen.get_size()).convert()
+        self.panel.draw_static(backdrop)
+        if stretch_old and self._satellite is not None:
+            backdrop.blit(pygame.transform.scale(self._satellite, self.map_rect.size), self.map_rect.topleft)
+        else:
+            label = self.loading_font.render("Loading map…", True, (189, 193, 198))
+            backdrop.blit(label, label.get_rect(center=self.map_rect.center))
+        self.panel.draw_shadow(backdrop)
+        self._backdrop_key = None
+        return backdrop
 
     def _tint_layer(self, values, to_unit) -> pygame.Surface:
         """
@@ -297,8 +379,8 @@ class Renderer:
         self._fill_tiles([(x, y) for x in range(sx, ex + 1) for y in range(sy, ey + 1)],
                          SELECT_COLOR, outline=False)
         box = self.tile_rect((sx, sy)).union(self.tile_rect((ex, ey)))
-        pygame.draw.rect(self.screen, OUTLINE_COLOR, box.inflate(2, 2), 1)
-        pygame.draw.rect(self.screen, SELECT_COLOR, box, 2)
+        pygame.draw.rect(self.screen, WHITE, box.inflate(2 * self.line_w, 2 * self.line_w), self.line_w)
+        pygame.draw.rect(self.screen, SELECT_COLOR, box, 2 * self.line_w)
 
     def _draw_smooth_fov(self, sim, terrain):
         """
@@ -324,27 +406,43 @@ class Renderer:
             self.screen.blit(self.fov_shades[round(alpha * top_level)], self.tile_rect(cell))
 
     def _draw_route(self, sim):
-        """The drone's planned A* route: from the drone, through each tile, to the goal."""
+        """The drone's planned A* route, Google Maps style: blue with a light edge, ending in a pin."""
         route = sim.drone.route
         if route is None or not route.path:
             return
         points = [self.tile_center(sim.drone_draw_pos())]
         points += [self.tile_center(cell) for cell in route.path[1:]]
-        goal = self.tile_center(route.goal)
 
-        for color, width in ((ROUTE_CASING, ROUTE_WIDTH + 2), (ROUTE_COLOR, ROUTE_WIDTH)):
+        # Round off only the ends and the turns; straight runs need no joints.
+        turns = [points[0], points[-1]]
+        for a, b, c in zip(points, points[1:], points[2:]):
+            if (b[0] - a[0]) * (c[1] - b[1]) != (b[1] - a[1]) * (c[0] - b[0]):
+                turns.append(b)
+        casing = self.route_w + 2 * self.line_w
+        for color, width in ((ROUTE_CASING, casing), (ROUTE_COLOR, self.route_w)):
             if len(points) > 1:
                 pygame.draw.lines(self.screen, color, False, points, width)
-            for point in points[1:]:                    # round the joints
-                pygame.draw.circle(self.screen, color, point, width / 2)
-        radius = self.tile_w * 0.45
-        pygame.draw.circle(self.screen, ROUTE_CASING, goal, radius + 1, ROUTE_WIDTH + 2)
-        pygame.draw.circle(self.screen, ROUTE_COLOR, goal, radius, ROUTE_WIDTH)
+            for point in turns:
+                pygame.draw.circle(self.screen, color, point, (width - 1) / 2)
+        self._draw_pin(self.tile_center(route.goal))
+
+    def _draw_pin(self, point: tuple):
+        """Red map pin whose tip sits on point."""
+        x, y = point
+        r = max(4.0, self.tile_w * 0.45)
+        head = (x, y - 2.2 * r)
+        shadow = pygame.Rect(0, 0, round(r * 1.4), round(r * 0.6))
+        shadow.center = (round(x), round(y))
+        pygame.draw.ellipse(self.screen, (0, 0, 0), shadow)
+        pygame.draw.polygon(self.screen, GOOGLE_RED, [(x - r * 0.8, head[1] + r * 0.55),
+                                                      (x + r * 0.8, head[1] + r * 0.55), (x, y)])
+        aa_circle(self.screen, GOOGLE_RED, head, r)
+        aa_circle(self.screen, PIN_DOT, head, r * 0.38)
 
     def _draw_objects(self, mission):
         """
         Draw objects by what the drone knows about them:
-          not seen yet  -> faint "?" (only with the Debug button on)
+          not seen yet  -> faint "?" (only with "Show hidden" on)
           seen, unclear -> solid "?"
           identified    -> its own picture
         Each stands on a small shadow so it reads on any ground.
@@ -368,14 +466,14 @@ class Renderer:
                                      cy + self.tile_h * 0.4 - image.get_height()))
 
     def _draw_drone(self, sim):
-        """Draw the drone between two tiles, turned to face its heading, with a shadow below."""
+        """Draw the drone like Google Maps' location dot: light blue disc, white ring, heading marker."""
         center = self.tile_center(sim.drone_draw_pos())
         image, shadow = self._rotated_drone(sim.drone.angle)
-        self.screen.blit(shadow, (center[0] - shadow.get_width() / 2 + SHADOW_OFFSET[0],
-                                  center[1] - shadow.get_height() / 2 + SHADOW_OFFSET[1]))
         halo = self.drone_halo
         self.screen.blit(halo, (center[0] - halo.get_width() / 2, center[1] - halo.get_height() / 2))
-        pygame.draw.circle(self.screen, HEADING_COLOR, center, self.drone_radius, 2)
+        pygame.draw.circle(self.screen, WHITE, center, self.drone_radius, 2 * self.line_w)
+        self.screen.blit(shadow, (center[0] - shadow.get_width() / 2 + SHADOW_OFFSET[0],
+                                  center[1] - shadow.get_height() / 2 + SHADOW_OFFSET[1]))
         self.screen.blit(image, (center[0] - image.get_width() / 2, center[1] - image.get_height() / 2))
         self._draw_heading_marker(center, sim.drone.angle)
 
@@ -402,19 +500,11 @@ class Renderer:
         """
         a = math.radians(angle)
         dx, dy = math.cos(a), -math.sin(a)          # screen y grows downward
-        # Distance from the drone's center to its front edge: half the image's
-        # width if it faces east/west as drawn, half its height if north/south.
-        if DRONE_IMAGE_FACING % 180 == 0:
-            front = self.drone.get_width() / 2
-        else:
-            front = self.drone.get_height() / 2
-        rx = ry = max(front + 2, self.drone_radius + 2)   # just outside the drone's ring
-        tip = (center[0] + dx * (rx + 3), center[1] + dy * (ry + 3))
-        base = (center[0] + dx * (rx - 2), center[1] + dy * (ry - 2))
-        half = max(2.0, self.tile_w * 0.18)
-        side = (-dy * half, dx * half)              # perpendicular to the direction
-        points = [tip,
-                  (base[0] + side[0], base[1] + side[1]),
-                  (base[0] - side[0], base[1] - side[1])]
-        pygame.draw.polygon(self.screen, HEADING_COLOR, points)
-        pygame.draw.polygon(self.screen, OUTLINE_COLOR, points, 1)
+        r = self.drone_radius + 2
+        size = max(3.0, self.tile_w * 0.3)
+        tip = (center[0] + dx * (r + size), center[1] + dy * (r + size))
+        base = (center[0] + dx * r, center[1] + dy * r)
+        side = (-dy * size * 0.75, dx * size * 0.75)    # perpendicular to the direction
+        points = [tip, (base[0] + side[0], base[1] + side[1]), (base[0] - side[0], base[1] - side[1])]
+        pygame.draw.polygon(self.screen, GOOGLE_BLUE, points)
+        pygame.draw.polygon(self.screen, WHITE, points, self.line_w)

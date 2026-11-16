@@ -21,6 +21,8 @@ python -m pytest        # run all tests (in tests/)
 | Space | New map and mission |
 | Esc | Quit |
 
+The window can be resized or maximized; the map is repainted in more detail at larger sizes.
+
 ## Code Layout
 
 | File | Component | Purpose |
@@ -28,7 +30,7 @@ python -m pytest        # run all tests (in tests/)
 | `game.py` | Interface | Pygame window and main loop: input, then `Simulation.update(dt)`, then draw |
 | `renderer.py` | Display | All pygame drawing: cached satellite map, view cone, route, objects, drone, status text |
 | `satellite.py` | Display | Procedural satellite-style map picture: terrain colors, tree crowns, texture, hillshading, contour lines |
-| `sidebar.py` | Interface | Operator panel: mission status, Pause / Reset / Hidden objects buttons, map layer switches |
+| `sidebar.py` | Interface | Google Maps-style operator panel: mission status, Pause / Reset / Show hidden buttons, map layer switches |
 | `simulation.py` | Navigation | Headless simulation: drone movement and mission flow, advanced by `update(dt)` |
 | `world.py` | Environment | Random terrain, elevation, and moisture, and conversion to a navigation grid |
 | `mission.py` | Navigation | Search logic: what to investigate next, when the person is found |

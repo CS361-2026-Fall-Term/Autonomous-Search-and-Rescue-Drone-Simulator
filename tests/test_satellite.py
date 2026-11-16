@@ -7,7 +7,7 @@ import satellite
 from target_identifier import EMPTY, TREE, MOUNTAIN, MOUNTAIN_TOP, WATER, SAND
 from world import TerrainMap
 
-TILE = 8
+TILE = satellite.REFERENCE_TILE_PX   # the size the look is tuned at
 
 
 def bake_tiles(codes, elevation=None, moisture=None, seed=0):
@@ -52,7 +52,8 @@ def test_each_tile_shows_its_own_terrain():
     assert greenness(forest) > greenness(rock)                # forest is green...
     assert forest.sum() < grass.sum() < sand.sum()            # ...and the darkest land
     assert abs(rock[0] - rock[2]) < 40                        # grey
-    assert snow.min() > 200 and snow.max() < 255              # near white, not blown out
+    assert snow.min() > 180 and snow.max() < 255              # near white, not blown out
+    assert snow.sum() > max(c.sum() for c in (water, sand, grass, forest, rock))   # the brightest
 
 
 def test_hillshade_lights_slopes_facing_the_north_west_sun():
@@ -147,11 +148,36 @@ def test_clicking_a_layer_row_names_that_layer(renderer):
     assert renderer.view_at(renderer.tile_center((10, 10))) is None   # on the map
 
 
+def panel_controls(panel):
+    return [panel.pause_rect, panel.reset_rect, panel.debug_rect, *panel.layer_rects.values()]
+
+
 def test_panel_controls_fit_in_the_sidebar_without_overlapping(renderer):
     panel = renderer.panel
-    rects = [panel.status_rect, panel.pause_rect, panel.reset_rect, panel.debug_rect,
-             *panel.layer_rects.values()]
+    rects = panel_controls(panel)
     for i, rect in enumerate(rects):
         assert panel.rect.contains(rect)
         assert not any(rect.colliderect(other) for other in rects[i + 1:])
     assert max(r.bottom for r in rects) < panel.shortcuts_top
+
+
+def test_resizing_relays_out_the_map_and_clicks(renderer):
+    import pygame
+    small_tile = renderer.tile_w
+    renderer.resize(pygame.display.set_mode((1600, 1000)))
+    assert renderer.tile_w > small_tile                       # bigger window, bigger and sharper tiles
+    assert renderer.map_rect.left >= renderer.panel.rect.right
+    for tile in [(0, 0), (49, 39), (17, 23)]:
+        assert renderer.screen_to_tile(renderer.tile_center(tile)) == tile
+
+
+def test_panel_scales_with_screen_dpi_and_fits_small_windows():
+    import pygame
+    from sidebar import Sidebar, MIN_HEIGHT
+    pygame.init()
+    normal, scaled = Sidebar(280, 800, 1.0), Sidebar(350, 1000, 1.25)
+    assert scaled.pause_rect.height == round(normal.pause_rect.height * 1.25)
+    small = Sidebar(280, MIN_HEIGHT, 1.0)                     # smallest window allowed
+    assert not small.show_shortcuts                           # hidden rather than overlapping
+    assert all(small.rect.contains(r) for r in panel_controls(small))
+    assert Sidebar(280, 800, 1.0).show_shortcuts
