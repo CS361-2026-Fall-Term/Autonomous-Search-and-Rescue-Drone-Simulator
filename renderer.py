@@ -14,11 +14,11 @@ from target_identifier import TREE, MOUNTAIN, BIG_MOUNTAIN, BIG_MOUNTAIN_PART,WA
 
 IMAGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "images")
 
-OBJECT_COLORS = {
-    "PERSON": (220, 50, 50),
-    "ANIMAL": (240, 150, 40),
-    "ROCK":   (140, 140, 140),
-}
+# OBJECT_COLORS = {
+#     "PERSON": (220, 50, 50),
+#     "ANIMAL": (240, 150, 40),
+#     "ROCK":   (140, 140, 140),
+# }
 UNKNOWN_COLOR = (250, 220, 60)
 FOUND_COLOR = (255, 255, 255)
 TEXT_COLOR = (50, 50, 50)
@@ -84,6 +84,19 @@ class Renderer:
         self.water = load_image_tall("tall/water_tile.png", tile_size)
         self.mountain_top = load_image_tall("tall/mountain_top_tile.png", tile_size)
 
+        self.animal = load_image("animal.png", (self.tile_w * 2, self.tile_h))
+        self.rock = load_image("rock.png", (self.tile_w * 2, self.tile_h))
+        self.missing_person = load_image("missing_person.png", tile_size)
+        self.question_op = load_image("question.png", tile_size)
+        self.question_tp = load_image("question.png", tile_size)
+        self.question_tp.set_alpha(160) # partially transparent
+
+        self.obj_images = {
+            "PERSON": self.missing_person,
+            "ANIMAL": self.animal,
+            "ROCK": self.rock
+        }
+
         self.big_mountain = load_image("fancy/mountain_tile.png", (self.tile_w * 2, self.tile_h * 2))
         raw_drone = pygame.image.load(os.path.join(IMAGE_DIR, "drone.png"))
         drone_w = self.tile_w * DRONE_WIDTH_TILES
@@ -99,20 +112,18 @@ class Renderer:
         self.cone_alpha = {}   # tile -> current cone shade (0 to 1), eased over time
         self.frame_dt = 0.0    # seconds since the last frame, set in update()
 
-
-
-
-        self.button_dimensions = ((self.screen.get_width() - sidebar_width) // 10, self.screen.get_height() // 10)
-        self.button_height = self.screen.get_height() - self.screen.get_height() // 13
+        self.sidebar = load_image("sidebar.png", (200, 750))
+        self.button_dimensions = (150, self.screen.get_height() // 10)
+        self.button_vgap = 25
 
         self.debug = load_image("debug.png", (self.button_dimensions))
         self.pause = load_image("pause.png", (self.button_dimensions))
         self.resume = load_image("resume.png", (self.button_dimensions))
         self.reset = load_image("reset.png", (self.button_dimensions))
 
-        self.debug_button_hb = pygame.Rect(0, self.button_height, self.button_dimensions[0], self.button_dimensions[1])
-        self.pause_button_hb = pygame.Rect(self.button_dimensions[0], self.button_height, self.button_dimensions[0], self.button_dimensions[1])
-        self.reset_button_hb = pygame.Rect(self.button_dimensions[0] * 2, self.button_height, self.button_dimensions[0], self.button_dimensions[1])
+        self.debug_button_hb = pygame.Rect(50, 150, self.button_dimensions[0], self.button_dimensions[1])
+        self.pause_button_hb = pygame.Rect(50, 150 + self.button_dimensions[1] + self.button_vgap, self.button_dimensions[0], self.button_dimensions[1])
+        self.reset_button_hb = pygame.Rect(50, 150 + (self.button_dimensions[1] + self.button_vgap) * 2, self.button_dimensions[0], self.button_dimensions[1])
 
         self.font = pygame.font.SysFont(None, FONT_SIZE)
 
@@ -415,14 +426,11 @@ class Renderer:
 
             if known is None:
                 if self.show_hidden_objects:
-                    pygame.draw.circle(self.screen, OBJECT_COLORS[obj_type], center, 5, 1)
+                    self.screen.blit(self.question_tp, (center[0] - self.question_tp.get_width() // 2, center[1] - self.question_tp.get_height()))
             elif known == "UNKNOWN":
-                pygame.draw.circle(self.screen, UNKNOWN_COLOR, center, 7)
+                self.screen.blit(self.question_op, (center[0] - self.question_op.get_width() // 2, center[1] - self.question_op.get_height()))
             else:
-                pygame.draw.circle(self.screen, OBJECT_COLORS[known], center, 7)
-
-        if mission.found is not None:
-            pygame.draw.circle(self.screen, FOUND_COLOR, self.tile_center(mission.found, terrain), 12, 2)
+                self.screen.blit(self.obj_images[obj_type], (center[0] - self.obj_images[obj_type].get_width() // 2, center[1] - self.obj_images[obj_type].get_height() // 2))
 
     def _draw_drone(self, sim, terrain):
         """Draw the drone between two tiles, turned to face its heading."""
@@ -478,13 +486,14 @@ class Renderer:
         self.screen.blit(self.font.render(f"FPS: {self.fps:.0f}", True, TEXT_COLOR), (40, 120))
 
     def _draw_buttons(self, paused: bool):
-        self.screen.blit(self.debug, (0, self.button_height))
-        self.screen.blit(self.resume if paused else self.pause, (self.button_dimensions[0], self.button_height))
-        self.screen.blit(self.reset, (self.button_dimensions[0] * 2, self.button_height))
+        self.screen.blit(self.debug, (50, 150))
+        self.screen.blit(self.resume if paused else self.pause, (50, 150 + self.button_dimensions[1] + self.button_vgap))
+        self.screen.blit(self.reset, (50, 150 + (self.button_dimensions[1] + self.button_vgap) * 2))
 
     def _draw_sidebar(self):
-        pygame.draw.rect(self.screen, (0, 0, 0), pygame.Rect(25, 25, 200, self.screen.get_height() - self.button_dimensions[1]))
-        pygame.draw.rect(self.screen, (255, 255, 255), pygame.Rect(35, 35, 180, self.screen.get_height() - self.button_dimensions[1] - 20))
+        self.screen.blit(self.sidebar, (25, 25))
+        # pygame.draw.rect(self.screen, (0, 0, 0), pygame.Rect(25, 25, 200, self.screen.get_height() - self.button_dimensions[1]))
+        # pygame.draw.rect(self.screen, (165, 225, 190), pygame.Rect(35, 35, 180, self.screen.get_height() - self.button_dimensions[1] - 20))
         
     def toggle_debug(self):
         self.show_hidden_objects = not (self.show_hidden_objects)
