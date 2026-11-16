@@ -26,6 +26,8 @@ TREE_FACTOR = 0.5         # each tree in the way halves visibility
 IDENTIFY_THRESHOLD = 75   # at or above: true type is reported
 DETECT_THRESHOLD = 25     # at or above: reported as UNKNOWN
 
+# PBI-16: how likely a lost person is to be on each terrain type
+# Bigger number = more likely. These are guesses we can tune later.
 TERRAIN_PRIORS = {
     EMPTY: 1.0,      # open ground
     SAND: 0.8,       # beach near water
