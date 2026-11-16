@@ -22,19 +22,23 @@ from target_identifier import (
     get_visibility,
     DETECT_THRESHOLD,
 )
+from probability import tile_score
 
 
 class Mission:
-    def __init__(self, grid, objects: dict, heading: str = "S"):
+    def __init__(self, grid, objects: dict, heading: str = "S", probability: list = None):
         """
         Args:
             grid: Rows of tile codes or Tile objects, indexed grid[y][x].
             objects: Dict mapping (x, y) to object type (the ground truth).
             heading: Starting heading of the drone.
+            probability: Optional probability[y][x] of the person being on each tile.
+                If None, the drone explores the nearest unseen tile first.
         """
         self.grid = grid
         self.objects = objects
         self.heading = heading
+        self.probability = probability
 
         self.found = None            # (x, y) of the person once identified
         self.queue = []              # POIs waiting to be investigated
@@ -151,12 +155,15 @@ class Mission:
         return None
 
     def search_candidates(self, pos: tuple) -> list:
-        """Tiles the drone has not seen yet, nearest first. Used to explore when idle."""
+        """Tiles the drone has not seen yet, best first. Used to explore when idle."""
         height = len(self.grid)
         width = len(self.grid[0])
         tiles = [(x, y) for y in range(height) for x in range(width)
                  if (x, y) not in self.searched and (x, y) != pos]
-        tiles.sort(key=lambda t: abs(t[0] - pos[0]) + abs(t[1] - pos[1]))
+        if self.probability is None:
+            tiles.sort(key=lambda t: abs(t[0] - pos[0]) + abs(t[1] - pos[1]))
+        else:
+            tiles.sort(key=lambda t: tile_score(self.probability, t, pos), reverse=True)
         return tiles
 
     def status(self) -> tuple:

@@ -33,7 +33,7 @@ class Game:
         self.clock = pygame.time.Clock()
         self.running = True
         self.paused = False
-        
+        self.probability_map = None
         self.selecting = None
         self.select_end = None
         self.renderer = Renderer(self.screen, MAP_WIDTH, MAP_HEIGHT, SIDEBAR_WIDTH)
@@ -48,16 +48,24 @@ class Game:
                 if event.key == pygame.K_ESCAPE:
                     self.running = False
                 elif event.key == pygame.K_SPACE:
+                    self.renderer.probabilty_map = None
+                    self.renderer.p_max = None
                     self.sim.regenerate()
                     self.get_lkp()
                 elif event.key == pygame.K_1:
                     self.renderer.view_modes[0] = not self.renderer.view_modes[0]
+                    if self.renderer.view_modes[0]:
+                        self.renderer.view_modes[4] = False
                 elif event.key == pygame.K_2:
                     self.renderer.view_modes[1] = not self.renderer.view_modes[1]
                 elif event.key == pygame.K_3:
                     self.renderer.view_modes[2] = not self.renderer.view_modes[2]
                 elif event.key == pygame.K_4:
                     self.renderer.view_modes[3] = not self.renderer.view_modes[3]
+                elif event.key == pygame.K_5:
+                    self.renderer.view_modes[4] = not self.renderer.view_modes[4]
+                    if self.renderer.view_modes[4]:
+                        self.renderer.view_modes[0] = False
                 elif event.key == pygame.K_p:
                     self.sim.clear_targets()
                     
@@ -114,10 +122,13 @@ class Game:
                     if event.button == 1:
                         tile = self.renderer.screen_to_tile(event.pos)
                         if tile is not None:
-                            self.sim.push_target([tile])
+                            self.sim.post_lkp_setup(tile)
+                            self.renderer.probabilty_map = self.sim.probability_map
+                            self.renderer.p_max = max([max(row) for row in self.sim.probability_map])
+                            # self.sim.push_target([tile])
                             still_checking = False
                 elif event.type == pygame.QUIT or (event.type == pygame.KEYDOWN
-                                                   and event.key == pygame.K_ESCAPE):
+                                            and event.key == pygame.K_ESCAPE):
                     self.running = False
                     return
             pygame.display.flip()
