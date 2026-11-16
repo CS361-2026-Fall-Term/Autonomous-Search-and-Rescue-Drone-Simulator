@@ -162,12 +162,12 @@ class Mission:
     def status(self) -> tuple:
         """Short text for the screen and the % of the map searched."""
         if self.found is not None:
-            return (f"Person found at {self.found}!", str("{:.3f}".format(self.percent_searched)))
+            return (f"Person found at {self.found}!", str("{:.2f}".format(self.percent_searched)))
         if self.current_poi is not None:
-            return (f"Investigating {self.current_poi}", str("{:.3f}".format(self.percent_searched)))
+            return (f"Investigating {self.current_poi}", str("{:.2f}".format(self.percent_searched)))
         if self.operator_target is not None:
-            return (f"Flying to {self.operator_target}", str("{:.3f}".format(self.percent_searched)))
-        return ("Searching autonomously", str("{:.3f}".format(self.percent_searched)))
+            return (f"Flying to {self.operator_target}", str("{:.2f}".format(self.percent_searched)))
+        return ("Searching autonomously", str("{:.2f}".format(self.percent_searched)))
 
     # --- Internal helpers ---
 
