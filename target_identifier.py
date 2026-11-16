@@ -37,6 +37,12 @@ TERRAIN_PRIORS = {
     MOUNTAIN: 0.4,   # hard to reach
 }
 
+DRONE_TREE_MULTIPLIERS = {
+    "STANDARD": 1.0,   # each tree halves visibility (0.5)
+    "THERMAL": 1.6,    # each tree keeps 80% of visibility (0.8)
+}
+DEFAULT_DRONE_TYPE = "STANDARD"
+
 DIRECTIONS = {
     "N":  (0, -1),
     "NE": (1, -1),
@@ -268,17 +274,21 @@ def starting_probabilities(grid) -> list:
         return weights
     return [[w / total for w in row] for row in weights]
 
-
-def get_visibility(grid, drone_pos: tuple, cell: tuple, heading: str) -> int:
+def tree_factor(drone_type: str = DEFAULT_DRONE_TYPE) -> float:
+    """How much visibility one tree keeps for this drone type (0 to 1)."""
+    return min(1.0, TREE_FACTOR * DRONE_TREE_MULTIPLIERS[drone_type])
+  
+def get_visibility(grid, drone_pos: tuple, cell: tuple, heading: str, drone_type: str = DEFAULT_DRONE_TYPE) -> int:
     """
     Return visibility from 0 to 100 for a target cell.
 
-    Each tree on the path halves visibility.
+    Each tree on the path lowers visibility by tree_factor(drone_type).
     Any mountain tile on the path blocks visibility completely.
     Terrain in the target cell itself does not count.
     """
     visibility = 100
-
+    factor = tree_factor(drone_type)
+  
     for pos in get_path_cells(drone_pos, heading, cell):
         tile = get_cell(grid, pos)
 
@@ -286,7 +296,7 @@ def get_visibility(grid, drone_pos: tuple, cell: tuple, heading: str) -> int:
             return 0
 
         if tile == TREE:
-            visibility *= TREE_FACTOR
+            visibility *= factor
 
     return int(visibility)
 
@@ -300,9 +310,7 @@ def classify(obj_type: str, visibility: int):
     else:
         return None
 
-
-def scan(grid, objects: dict, drone_pos: tuple, heading: str,
-         depth: int = 5, half_width: int = 2) -> list:
+def scan(grid, objects: dict, drone_pos: tuple, heading: str, depth: int = 5, half_width: int = 2, drone_type: str = DEFAULT_DRONE_TYPE) -> list:
     """
     Scan cells in the drone's FOV.
 
@@ -331,7 +339,7 @@ def scan(grid, objects: dict, drone_pos: tuple, heading: str,
         if cell not in objects:
             continue
 
-        visibility = get_visibility(grid, drone_pos, cell, heading)
+        visibility = get_visibility(grid, drone_pos, cell, heading, drone_type)
         reported_type = classify(objects[cell], visibility)
 
         if reported_type is not None:
@@ -340,7 +348,7 @@ def scan(grid, objects: dict, drone_pos: tuple, heading: str,
     return detections
 
 
-def inspect(grid, objects: dict, drone_pos: tuple, target: tuple):
+def inspect(grid, objects: dict, drone_pos: tuple, target: tuple, drone_type: str = DEFAULT_DRONE_TYPE):
     """
     Take a close look at one target cell, ignoring the cone.
 
@@ -357,7 +365,7 @@ def inspect(grid, objects: dict, drone_pos: tuple, target: tuple):
         return classify(objects[target], 100)
 
     heading = heading_toward(drone_pos, target)
-    visibility = get_visibility(grid, drone_pos, target, heading)
+    visibility = get_visibility(grid, drone_pos, target, heading, drone_type)
     return classify(objects[target], visibility)
 
 
