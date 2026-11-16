@@ -314,7 +314,7 @@ class Renderer:
         key = (id(terrain), id(terrain.terrain), id(terrain.elevation),
                self.view_modes[0], self.view_modes[1],self.view_modes[4])
         if key != self._terrain_cache_key:
-            cache = pygame.Surface(self.screen.get_size(),pygame.SRCALPHA)
+            cache = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
             cache.blit(self.background, (0, 0))
             self._draw_terrain(terrain, cache, use_lift=False)
             self._terrain_cache = cache
