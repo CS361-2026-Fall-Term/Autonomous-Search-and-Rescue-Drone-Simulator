@@ -15,12 +15,11 @@ import pygame
 import config
 import satellite
 from motion import cone_weights, fade_toward, beam_brightness
+from sidebar import Sidebar
 
 IMAGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "images")
 
 # Overlay colors, picked to stand out on greens, browns, blues, and snow alike.
-TEXT_COLOR = (50, 50, 50)
-FONT_SIZE = 18
 FOV_COLOR = (120, 210, 255, 110)      # light cyan beam
 SELECT_COLOR = (80, 255, 120)         # area being dragged
 TARGET_COLOR = (255, 60, 60)          # current operator target
@@ -33,7 +32,7 @@ ROUTE_CASING = (20, 20, 20)           # dark edge so the route also reads on lig
 ROUTE_WIDTH = 3                       # pixels, plus 1 pixel of casing on each side
 HEADING_COLOR = (255, 120, 20)        # marker showing which way the drone faces
 OUTLINE_COLOR = (20, 20, 20)
-MAP_FRAME_COLOR = (25, 25, 25)
+MAP_FRAME_COLOR = (60, 66, 75)
 MAP_MARGIN = 16                       # pixels between the map and the window edge
 DRONE_HALO_ALPHA = 120                # dark disc under the drone so it reads on light ground
 SHADOW_OFFSET = (3, 4)                # pixels; the sun is in the north-west, so shadows fall south-east
@@ -47,7 +46,8 @@ ROTATION_STEP = 5               # rotated drone images are cached every 5 degree
 FOV_SHADE_LEVELS = 32           # shades between transparent and full FOV_COLOR
 
 # Layers the operator can switch on and off (keys in game.py).
-VIEWS = ("elevation", "targets", "searched", "probability", "route")
+VIEWS = ("elevation", "contours", "targets", "searched", "probability", "route")
+VIEWS_ON_AT_START = {"contours"}
 EXCLUSIVE_VIEWS = {"elevation": "probability", "probability": "elevation"}   # both tint the map
 
 
@@ -93,7 +93,7 @@ class Renderer:
         self.probability_map = None   # set by game.py once the last known position is picked
         self.p_max = None
         self.show_hidden_objects = True   # Debug button: show objects the drone hasn't found yet
-        self.views = {name: False for name in VIEWS}
+        self.views = {name: name in VIEWS_ON_AT_START for name in VIEWS}
 
         # Square tiles, with the map centered in the space right of the sidebar.
         area_w = screen.get_width() - sidebar_width - 2 * MAP_MARGIN
@@ -107,8 +107,7 @@ class Renderer:
         self.hovered = None    # tile under the mouse, set in update()
         self.frame_dt = 0.0    # seconds since the last frame, set in update()
         self.fps = 0.0         # game.py puts the FPS here so we can show it
-
-        self.background = load_image("background.jpg", screen.get_size(), alpha=False)
+        self.mouse_pos = (0, 0)
 
         icon_h = self.tile_h * ICON_HEIGHT_TILES
         self.obj_images = {
@@ -141,25 +140,16 @@ class Renderer:
         self.cone_alpha = {}   # tile -> current cone shade (0 to 1), eased over time
         self.tile_fills = {}   # color -> see-through tile-sized surface
 
-        self.sidebar = load_image("sidebar.png", (200, 750))
-        self.button_dimensions = (150, self.screen.get_height() // 10)
-        self.button_vgap = 25
-
-        self.debug = load_image("debug.png", (self.button_dimensions))
-        self.pause = load_image("pause.png", (self.button_dimensions))
-        self.resume = load_image("resume.png", (self.button_dimensions))
-        self.reset = load_image("reset.png", (self.button_dimensions))
-
-        self.debug_button_hb = pygame.Rect(50, 150, self.button_dimensions[0], self.button_dimensions[1])
-        self.pause_button_hb = pygame.Rect(50, 150 + self.button_dimensions[1] + self.button_vgap, self.button_dimensions[0], self.button_dimensions[1])
-        self.reset_button_hb = pygame.Rect(50, 150 + (self.button_dimensions[1] + self.button_vgap) * 2, self.button_dimensions[0], self.button_dimensions[1])
-
-        self.font = pygame.font.SysFont(None, FONT_SIZE)
+        self.panel = Sidebar(sidebar_width, screen.get_height())
+        self.debug_button_hb = self.panel.debug_rect     # button hit boxes, used by game.py
+        self.pause_button_hb = self.panel.pause_rect
+        self.reset_button_hb = self.panel.reset_rect
 
         # PBI-10: the map is painted once and saved here. Painted again only when it changes.
         self._satellite = None        # satellite picture of the current map
+        self._contours = None         # contour lines of the current map, see-through
         self._satellite_key = None
-        self._backdrop = None         # whole screen: background, map, and any tint layer
+        self._backdrop = None         # whole screen: panel, map, and any tint or contour layer
         self._backdrop_key = None
 
     # --- Views ---
@@ -172,6 +162,10 @@ class Renderer:
 
     def toggle_debug(self):
         self.show_hidden_objects = not self.show_hidden_objects
+
+    def view_at(self, screen_pos: tuple):
+        """Name of the map layer whose row in the panel is under screen_pos, or None."""
+        return self.panel.view_at(screen_pos)
 
     # --- Coordinates ---
 
@@ -196,6 +190,7 @@ class Renderer:
 
     def update(self, dt: float, mouse_pos: tuple):
         self.frame_dt = dt
+        self.mouse_pos = mouse_pos
         self.hovered = self.screen_to_tile(mouse_pos)
 
     # --- Drawing ---
@@ -220,14 +215,8 @@ class Renderer:
         if self.hovered is not None:
             pygame.draw.rect(self.screen, HOVER_COLOR, self.tile_rect(self.hovered), 1)
 
-        self._draw_sidebar()
-        self._draw_buttons(sim.paused)
-
-        # Values are for mission status, location, % map searched, and speed.
-        if not lkp:
-            self._draw_status(*sim.status())
-        else:
-            self._draw_status('Click Last Known Position', None, None, None)
+        self.panel.draw(self.screen, None if lkp else sim.status(), self.fps, sim.paused,
+                        self.show_hidden_objects, self.views, self.mouse_pos, waiting_for_lkp=lkp)
 
     # --- Map picture (cached) ---
 
@@ -238,6 +227,10 @@ class Renderer:
             rgb = satellite.bake(terrain.terrain, terrain.elevation, terrain.moisture,
                                  self.tile_w, self.tile_h, seed=terrain.texture_seed)
             self._satellite = pygame.surfarray.make_surface(rgb.swapaxes(0, 1)).convert()
+            alpha = satellite.contour_layer(terrain.terrain, terrain.elevation, self.tile_w, self.tile_h)
+            self._contours = pygame.Surface(self.map_rect.size, pygame.SRCALPHA)
+            self._contours.fill(satellite.CONTOUR_COLOR)
+            pygame.surfarray.pixels_alpha(self._contours)[:] = alpha.swapaxes(0, 1)
             self._satellite_key = satellite_key
 
         tint = None
@@ -245,9 +238,10 @@ class Renderer:
             tint = "elevation"
         elif self.views["probability"] and self.probability_map is not None:
             tint = "probability"
-        key = (satellite_key, tint, id(self.probability_map))
+        key = (satellite_key, tint, id(self.probability_map), self.views["contours"])
         if key != self._backdrop_key:
-            backdrop = self.background.copy()
+            backdrop = pygame.Surface(self.screen.get_size()).convert()
+            self.panel.draw_static(backdrop)
             backdrop.blit(self._satellite, self.map_rect.topleft)
             if tint == "elevation":
                 low, high = config.MIN_ELEVATION, config.MAX_ELEVATION
@@ -257,7 +251,9 @@ class Renderer:
                 p_max = self.p_max or 1.0
                 backdrop.blit(self._tint_layer(self.probability_map, lambda p: p / p_max),
                               self.map_rect.topleft)
-            pygame.draw.rect(backdrop, MAP_FRAME_COLOR, self.map_rect.inflate(4, 4), 2)
+            if self.views["contours"]:
+                backdrop.blit(self._contours, self.map_rect.topleft)
+            pygame.draw.rect(backdrop, MAP_FRAME_COLOR, self.map_rect.inflate(2, 2), 1)
             self._backdrop = backdrop
             self._backdrop_key = key
         return self._backdrop
@@ -422,20 +418,3 @@ class Renderer:
                   (base[0] - side[0], base[1] - side[1])]
         pygame.draw.polygon(self.screen, HEADING_COLOR, points)
         pygame.draw.polygon(self.screen, OUTLINE_COLOR, points, 1)
-
-    # --- Sidebar ---
-
-    def _draw_status(self, curr_state: str, curr_location: str, percent_map_searched: str, speed: str):
-        self.screen.blit(self.font.render(curr_state, True, TEXT_COLOR), (40, 40))
-        self.screen.blit(self.font.render(curr_location, True, TEXT_COLOR), (40, 60))
-        self.screen.blit(self.font.render(percent_map_searched, True, TEXT_COLOR), (40, 80))
-        self.screen.blit(self.font.render(speed, True, TEXT_COLOR), (40, 100))
-        self.screen.blit(self.font.render(f"FPS: {self.fps:.0f}", True, TEXT_COLOR), (40, 120))
-
-    def _draw_buttons(self, paused: bool):
-        self.screen.blit(self.debug, (50, 150))
-        self.screen.blit(self.resume if paused else self.pause, (50, 150 + self.button_dimensions[1] + self.button_vgap))
-        self.screen.blit(self.reset, (50, 150 + (self.button_dimensions[1] + self.button_vgap) * 2))
-
-    def _draw_sidebar(self):
-        self.screen.blit(self.sidebar, (25, 25))

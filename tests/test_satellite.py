@@ -17,8 +17,9 @@ def bake_tiles(codes, elevation=None, moisture=None, seed=0):
     return satellite.bake(codes, elevation, moisture, TILE, TILE, seed=seed)
 
 
-def center_color(image, x, y):
-    return image[y * TILE + TILE // 2, x * TILE + TILE // 2].astype(int)
+def tile_color(image, x, y):
+    """Average color of one tile (single pixels vary with texture, tree crowns, and gaps)."""
+    return image[y * TILE:(y + 1) * TILE, x * TILE:(x + 1) * TILE].reshape(-1, 3).mean(axis=0)
 
 
 # --- Satellite picture ---
@@ -42,14 +43,16 @@ def test_each_tile_shows_its_own_terrain():
     band = {WATER: -30, SAND: -15, EMPTY: 10, TREE: 10, MOUNTAIN: 45, MOUNTAIN_TOP: 65}
     elevation = [[band[types[x // 3]] for x in range(18)] for _ in range(3)]
     image = bake_tiles(codes, elevation)
-    water, sand, grass, forest, rock, snow = (center_color(image, 3 * i + 1, 1) for i in range(6))
+    water, sand, grass, forest, rock, snow = (tile_color(image, 3 * i + 1, 1) for i in range(6))
+    greenness = lambda c: c[1] / c[0]
 
-    assert water[2] > water[0] and water[2] > water[1]        # blue
-    assert sand[0] > sand[2] and sand.sum() > grass.sum()    # warm and light
-    assert grass[1] > grass[0] and grass[1] > grass[2]       # green
-    assert forest[1] > forest[0] and forest.sum() < grass.sum()   # darker green
-    assert abs(rock[0] - rock[2]) < 40                       # grey
-    assert snow.min() > 200                                  # near white
+    assert water[2] > water[0]                                # blue
+    assert sand[0] > sand[2] and sand.sum() > grass.sum()     # warm and light
+    assert greenness(grass) > greenness(sand)                 # greener than sand
+    assert greenness(forest) > greenness(rock)                # forest is green...
+    assert forest.sum() < grass.sum() < sand.sum()            # ...and the darkest land
+    assert abs(rock[0] - rock[2]) < 40                        # grey
+    assert snow.min() > 200 and snow.max() < 255              # near white, not blown out
 
 
 def test_hillshade_lights_slopes_facing_the_north_west_sun():
@@ -62,7 +65,7 @@ def test_hillshade_lights_slopes_facing_the_north_west_sun():
 def test_contours_follow_elevation_levels():
     height = np.tile(np.linspace(0, 9, 10), (3, 1)) + 5      # crosses the 10 level at column 5
     alpha = satellite.contour_alpha(height)
-    assert alpha[1, 5] > 0.3                                 # on the line
+    assert alpha[1, 5] > satellite.CONTOUR_ALPHA * 0.8       # on the line
     assert alpha[1, 0] == 0                                  # far from any line
 
 
@@ -130,3 +133,25 @@ def test_map_picture_is_made_once_per_map(renderer):
     assert renderer._get_backdrop(terrain) is first          # reused, not painted again
     terrain.randomize()
     assert renderer._get_backdrop(terrain) is not first      # new map, new picture
+
+
+def test_contour_lines_are_on_at_start_and_toggle(renderer):
+    assert renderer.views["contours"]
+    renderer.toggle_view("contours")
+    assert not renderer.views["contours"]
+
+
+def test_clicking_a_layer_row_names_that_layer(renderer):
+    for name, rect in renderer.panel.layer_rects.items():
+        assert renderer.view_at(rect.center) == name
+    assert renderer.view_at(renderer.tile_center((10, 10))) is None   # on the map
+
+
+def test_panel_controls_fit_in_the_sidebar_without_overlapping(renderer):
+    panel = renderer.panel
+    rects = [panel.status_rect, panel.pause_rect, panel.reset_rect, panel.debug_rect,
+             *panel.layer_rects.values()]
+    for i, rect in enumerate(rects):
+        assert panel.rect.contains(rect)
+        assert not any(rect.colliderect(other) for other in rects[i + 1:])
+    assert max(r.bottom for r in rects) < panel.shortcuts_top

@@ -5,7 +5,7 @@ Controls:
     Left click          send the drone to a tile
     Right click + drag  queue every tile in an area
     P                   clear queued targets
-    1                   elevation colors
+    1 / 2               elevation colors / contour lines
     3 / 4               target backlog / searched tiles
     5                   probability colors
     6                   planned A* route
@@ -27,6 +27,7 @@ from simulation import Simulation
 # Number keys that switch map layers on and off (see Renderer.views).
 VIEW_KEYS = {
     pygame.K_1: "elevation",
+    pygame.K_2: "contours",
     pygame.K_3: "targets",
     pygame.K_4: "searched",
     pygame.K_5: "probability",
@@ -77,7 +78,9 @@ class Game:
                         self.paused = not self.paused # should stop drone search and switch button sprite, clicking again should resume and swap sprite again
                         self.sim.paused = self.paused   # so the sidebar shows speed 0 while paused
                     elif self.renderer.reset_button_hb.collidepoint(event.pos):
-                        self.sim.reset_drone_pos() 
+                        self.sim.reset_drone_pos()
+                    elif self.renderer.view_at(event.pos):
+                        self.renderer.toggle_view(self.renderer.view_at(event.pos))
                     else:
                         tile = self.renderer.screen_to_tile(event.pos)
                         if tile is not None:
