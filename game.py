@@ -5,7 +5,10 @@ Controls:
     Left click          send the drone to a tile
     Right click + drag  queue every tile in an area
     P                   clear queued targets
-    1 / 2 / 3 / 4       toggle view layers
+    1                   elevation colors
+    3 / 4               target backlog / searched tiles
+    5                   probability colors
+    6                   planned A* route
     Space               generate a new map and start a new mission
     Esc                 quit
 
@@ -20,6 +23,15 @@ from config import (SCREEN_WIDTH, SCREEN_HEIGHT, SIDEBAR_WIDTH, FPS, WINDOW_TITL
                     MAP_WIDTH, MAP_HEIGHT, MAX_FRAME_DT)
 from renderer import Renderer, IMAGE_DIR
 from simulation import Simulation
+
+# Number keys that switch map layers on and off (see Renderer.views).
+VIEW_KEYS = {
+    pygame.K_1: "elevation",
+    pygame.K_3: "targets",
+    pygame.K_4: "searched",
+    pygame.K_5: "probability",
+    pygame.K_6: "route",
+}
 
 
 class Game:
@@ -48,24 +60,12 @@ class Game:
                 if event.key == pygame.K_ESCAPE:
                     self.running = False
                 elif event.key == pygame.K_SPACE:
-                    self.renderer.probabilty_map = None
+                    self.renderer.probability_map = None
                     self.renderer.p_max = None
                     self.sim.regenerate()
                     self.get_lkp()
-                elif event.key == pygame.K_1:
-                    self.renderer.view_modes[0] = not self.renderer.view_modes[0]
-                    if self.renderer.view_modes[0]:
-                        self.renderer.view_modes[4] = False
-                elif event.key == pygame.K_2:
-                    self.renderer.view_modes[1] = not self.renderer.view_modes[1]
-                elif event.key == pygame.K_3:
-                    self.renderer.view_modes[2] = not self.renderer.view_modes[2]
-                elif event.key == pygame.K_4:
-                    self.renderer.view_modes[3] = not self.renderer.view_modes[3]
-                elif event.key == pygame.K_5:
-                    self.renderer.view_modes[4] = not self.renderer.view_modes[4]
-                    if self.renderer.view_modes[4]:
-                        self.renderer.view_modes[0] = False
+                elif event.key in VIEW_KEYS:
+                    self.renderer.toggle_view(VIEW_KEYS[event.key])
                 elif event.key == pygame.K_p:
                     self.sim.clear_targets()
                     
@@ -123,7 +123,7 @@ class Game:
                         tile = self.renderer.screen_to_tile(event.pos)
                         if tile is not None:
                             self.sim.post_lkp_setup(tile)
-                            self.renderer.probabilty_map = self.sim.probability_map
+                            self.renderer.probability_map = self.sim.probability_map
                             self.renderer.p_max = max([max(row) for row in self.sim.probability_map])
                             # self.sim.push_target([tile])
                             still_checking = False

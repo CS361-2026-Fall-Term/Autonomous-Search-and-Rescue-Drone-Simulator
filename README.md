@@ -17,7 +17,7 @@ python -m pytest        # run all tests (in tests/)
 | Left click | Send the drone to a tile |
 | Right click + drag | Select an area; its tiles are queued as targets |
 | P | Clear queued targets |
-| 1 / 2 / 3 / 4 | Toggle elevation colors / raised terrain / target backlog / searched tiles |
+| 1 / 3 / 4 / 5 / 6 | Toggle elevation colors / target backlog / searched tiles / probability colors / planned A* route |
 | Space | New map and mission |
 | Esc | Quit |
 
@@ -26,9 +26,10 @@ python -m pytest        # run all tests (in tests/)
 | File | Component | Purpose |
 |------|-----------|---------|
 | `game.py` | Interface | Pygame window and main loop: input, then `Simulation.update(dt)`, then draw |
-| `renderer.py` | Display | All pygame drawing: terrain, view cone, objects, drone, status text |
+| `renderer.py` | Display | All pygame drawing: cached satellite map, view cone, route, objects, drone, status text |
+| `satellite.py` | Display | Procedural satellite-style map picture: terrain colors, texture, hillshading, contour lines |
 | `simulation.py` | Navigation | Headless simulation: drone movement and mission flow, advanced by `update(dt)` |
-| `world.py` | Environment | Random terrain map and conversion to a navigation grid |
+| `world.py` | Environment | Random terrain, elevation, and moisture, and conversion to a navigation grid |
 | `mission.py` | Navigation | Search logic: what to investigate next, when the person is found |
 | `target_identifier.py` | Navigation | Drone field of view, visibility through trees/mountains, object placement |
 | `rover.py` | Navigation | Optimistic A* rover; `update(dt)` drives it in real time at `speed` tiles/second |

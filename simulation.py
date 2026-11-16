@@ -78,6 +78,7 @@ class Simulation:
         self.rng = random.Random(seed)
         self.terrain = TerrainMap(width, height, seed=self.rng.randrange(2**32))
         self.start = start
+        self.terrain.open_start(start)   # now, so the map doesn't change (and redraw) after the LKP click
         self.drone = Drone(start)
         self.speed = speed
         self.log = log
@@ -98,7 +99,7 @@ class Simulation:
         Args:
             objects: Optional dict mapping (x, y) to object type. Placed randomly if None.
         """
-        self.terrain.clear(self.drone.pos)   # drone never starts on a mountain
+        self.terrain.open_start(self.drone.pos)   # never start on a mountain or walled in
         self.drone.route = None
         self.targets = []
         self.current_target = None
@@ -109,8 +110,12 @@ class Simulation:
         self.grid = self.terrain.to_nav_grid()
         self.probability_map = build_probability_map(self.terrain.terrain, self.terrain.elevation,self.lkp)
         if objects is None:
-                objects = place_objects(self.terrain.terrain, exclude=[self.drone.pos],
-                                        seed=self.rng.randrange(2**32),probability=self.probability_map)
+            # Only where the drone can get to, or the person could never be found.
+            reachable = self.terrain.reachable_from(self.drone.pos)
+            cut_off = [(x, y) for y in range(self.terrain.height) for x in range(self.terrain.width)
+                       if (x, y) not in reachable]
+            objects = place_objects(self.terrain.terrain, exclude=[self.drone.pos] + cut_off,
+                                    seed=self.rng.randrange(2**32), probability=self.probability_map)
         self.mission = Mission(self.terrain.terrain, objects, probability=self.probability_map)
         self.log(f"Objects placed: {objects}")
 
@@ -121,6 +126,7 @@ class Simulation:
     def regenerate(self):
         """Generate a new random map and start a new mission on it."""
         self.terrain.randomize()
+        self.terrain.open_start(self.start)
         self.drone.pos = self.start
         self.mission = None
 
@@ -142,6 +148,8 @@ class Simulation:
         starting from the corner nearest the drone. Tiles the drone's camera has
         already covered are skipped, now and while the box is being searched.
         """
+        if self.mission is None:   # still waiting for the last known position
+            return
         tiles = box_tiles(corner_a, corner_b, self.drone.pos)
         self.area_tiles.update(tiles)
         tiles = [t for t in tiles if t not in self.mission.searched]
@@ -178,7 +186,7 @@ class Simulation:
         order, then the interrupted target, then the rest of the backlog.
         """
         tiles = [t for t in tiles if t is not None]
-        if not tiles:
+        if not tiles or self.mission is None:
             return
         interrupted = [self.current_target] if self.current_target is not None else []
         self.targets = tiles[1:] + interrupted + self.targets
@@ -256,6 +264,8 @@ class Simulation:
 
     def update(self, dt: float):
         """Advance the simulation by dt seconds."""
+        if self.mission is None:   # still waiting for the last known position
+            return
         self._update_route(dt)
         self._turn(dt)
         self._track_rest(dt)
@@ -417,6 +427,8 @@ class Simulation:
 
     def reset_drone_pos(self):
         """Put the drone back on its start tile, drop operator targets, and resume the search."""
+        if self.mission is None:
+            return
         self.drone.pos = self.start
         self.drone.route = None
         self.drone.at_rest = True

@@ -1,5 +1,5 @@
 from simulation import Simulation
-from target_identifier import EMPTY, TREE, MOUNTAIN, WATER, SAND, get_fov_cells
+from target_identifier import EMPTY, TREE, MOUNTAIN, MOUNTAIN_TOP, WATER, SAND, get_fov_cells
 from world import TerrainMap
 
 
@@ -102,6 +102,9 @@ def test_regenerate_starts_a_new_mission():
     sim.send_drone((6, 6))
     old_mission = sim.mission
     sim.regenerate()
+    assert sim.mission is None                   # waits for the operator's last known position
+    sim.update(1.0)                              # safe to call while waiting
+    sim.post_lkp_setup((3, 3))
     assert sim.mission is not old_mission
     assert sim.mission.operator_target is None   # old destination dropped
     assert sim.terrain.terrain[0][0] == EMPTY
@@ -109,7 +112,7 @@ def test_regenerate_starts_a_new_mission():
 
 def test_randomize_only_uses_terrain_codes():
     terrain = TerrainMap(20, 16, seed=1)
-    allowed = {EMPTY, TREE, MOUNTAIN, WATER, SAND}
+    allowed = {EMPTY, TREE, MOUNTAIN, MOUNTAIN_TOP, WATER, SAND}
     assert all(code in allowed for row in terrain.terrain for code in row)
     assert len(terrain.contours) == 16 and len(terrain.contours[0]) == 20
 
@@ -164,6 +167,7 @@ def test_no_object_is_investigated_twice(monkeypatch):
     for seed in range(10):
         rng = random.Random(seed)
         sim = Simulation(20, 16, seed=seed, log=lambda *_: None)
+        sim.post_lkp_setup((10, 8))
         for frame in range(3000):
             if frame % 150 == 75:                      # operator clicks mid-search
                 sim.push_target([(rng.randrange(20), rng.randrange(16))])
@@ -508,3 +512,43 @@ def test_queued_clicks_are_visited_before_investigations():
     run_for(sim, 1.5)                           # (2, 0) reached
     assert sim.mission.current_poi is None
     assert sim.current_target in ((6, 0), (4, 0))
+
+# --- Start tile and object placement ---
+
+def test_walled_in_start_gets_a_pass_to_open_ground():
+    terrain = TerrainMap(8, 8, seed=0)
+    terrain.terrain = [[EMPTY] * 8 for _ in range(8)]
+    for x, y in [(1, 0), (1, 1), (0, 1)]:          # wall in the corner
+        terrain.terrain[y][x] = MOUNTAIN
+    terrain.open_start((0, 0))
+    assert len(terrain.reachable_from((0, 0))) == 62   # one mountain cleared, two left
+    assert sum(row.count(MOUNTAIN) for row in terrain.terrain) == 2
+
+
+def test_deliberate_wall_is_kept_when_start_has_room():
+    terrain = TerrainMap(7, 7, seed=0)
+    terrain.terrain = [[EMPTY] * 7 for _ in range(7)]
+    for y in range(7):
+        terrain.terrain[y][3] = MOUNTAIN
+    terrain.open_start((0, 0))
+    assert all(terrain.terrain[y][3] == MOUNTAIN for y in range(7))
+
+
+def test_person_is_always_placed_where_the_drone_can_reach():
+    for seed in range(10):
+        sim = Simulation(50, 40, seed=seed, log=lambda *_: None)
+        sim.post_lkp_setup((25, 20))
+        reachable = sim.terrain.reachable_from(sim.drone.pos)
+        assert len(reachable) > 500
+        assert all(pos in reachable for pos in sim.mission.objects)
+
+
+def test_simulation_waits_safely_for_last_known_position():
+    sim = Simulation(10, 8, seed=0, log=lambda *_: None)
+    assert sim.mission is None
+    sim.update(1.0)
+    sim.push_target([(3, 3)])
+    sim.search_box((0, 0), (2, 2))
+    sim.reset_drone_pos()
+    sim.post_lkp_setup((5, 4))
+    assert sim.mission is not None

@@ -488,3 +488,9 @@ def test_scan_reports_below_and_cone_together():
     detections = scan(grid, objects, (2, 0), "S")
     assert set(detections) == {((2, 0), "ROCK", 100), ((2, 2), "ANIMAL", 100)}
     
+
+def test_mountain_tops_block_visibility_like_mountains():
+    from target_identifier import MOUNTAIN_TOP
+    grid = make_empty_grid()
+    grid[1][2] = MOUNTAIN_TOP
+    assert get_visibility(grid, (2, 0), (2, 3), "S") == 0
