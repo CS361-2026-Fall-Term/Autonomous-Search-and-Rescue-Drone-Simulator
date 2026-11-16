@@ -27,6 +27,16 @@ TREE_FACTOR = 0.5         # each tree in the way halves visibility
 IDENTIFY_THRESHOLD = 75   # at or above: true type is reported
 DETECT_THRESHOLD = 25     # at or above: reported as UNKNOWN
 
+# PBI-16: how likely a lost person is to be on each terrain type
+# Bigger number = more likely. These are guesses we can tune later.
+TERRAIN_PRIORS = {
+    EMPTY: 1.0,      # open ground
+    SAND: 0.8,       # beach near water
+    WATER: 0.5,      # people are less likely to be in the water
+    TREE: 1.2,       # people often get lost in the forest
+    MOUNTAIN: 0.4,   # hard to reach
+}
+
 DIRECTIONS = {
     "N":  (0, -1),
     "NE": (1, -1),
@@ -234,6 +244,29 @@ def get_path_cells(drone_pos: tuple, heading: str, cell: tuple) -> list:
         path.pop()
 
     return path
+
+
+def terrain_prior(tile: int) -> float:
+    """How likely a person is to be on this tile. Big mountains count as mountains."""
+    if tile in BLOCKING_TILES:
+        return TERRAIN_PRIORS[MOUNTAIN]
+    return TERRAIN_PRIORS.get(tile, TERRAIN_PRIORS[EMPTY])
+
+
+def starting_probabilities(grid) -> list:
+    """
+    Make the starting probability map from the terrain priors.
+
+    Returns rows indexed [y][x] like the grid.
+    Likely terrain gets a bigger number and all the numbers add up to 1.
+    """
+    width, height = get_grid_size(grid)
+    weights = [[terrain_prior(get_cell(grid, (x, y))) for x in range(width)]
+               for y in range(height)]
+    total = sum(sum(row) for row in weights)
+    if total == 0:
+        return weights
+    return [[w / total for w in row] for row in weights]
 
 
 def get_visibility(grid, drone_pos: tuple, cell: tuple, heading: str) -> int:
