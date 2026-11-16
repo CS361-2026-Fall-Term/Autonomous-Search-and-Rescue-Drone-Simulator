@@ -323,7 +323,7 @@ class Simulation:
         # Side note: is speed really necessary?
         text, percent = self.mission.status()
         speed = self.speed if self.drone.moving and not self.paused else 0
-        return (text, f'Position: {self.drone.pos}', f'% Map searched: {percent}', f'Speed: {speed:g} tiles/s')
+        return (text, f'Position: {self.drone.pos}', f'Map searched: {percent}%', f'Speed: {speed:g} tiles/s')
 
     # --- Internal helpers ---
 
