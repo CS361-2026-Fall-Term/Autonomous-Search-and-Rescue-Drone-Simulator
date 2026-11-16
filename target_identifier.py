@@ -9,6 +9,7 @@ Positions are (x, y): x = column, y = row.
 
 import math
 import random
+import numpy
 
 # Tile codes (used by world.py and renderer.py)
 EMPTY = 0               # any code not listed here also counts as empty
@@ -390,7 +391,7 @@ def place_objects(grid, counts: dict = None, exclude=(), seed=None, probability=
     """
     if counts is None:
         counts = DEFAULT_OBJECT_COUNTS
-
+    print(probability)
     rng = random.Random(seed)
     width, height = get_grid_size(grid)
     exclude = set(exclude)
@@ -404,33 +405,26 @@ def place_objects(grid, counts: dict = None, exclude=(), seed=None, probability=
     total = sum(counts.values())
     if total > len(free_cells):
         raise ValueError("Not enough free tiles to place all objects")
-
-    if probability is not None and counts.get("Person", 0) > 0:
+    
+    person_cell = None
+    if probability is not None and counts.get("PERSON", 0) > 0:
         weights = [probability[y][x] for x, y in free_cells]
-
         if sum(weights) <= 0:
             raise ValueError("No valid cells have positive probability")
 
-        person_cell = rng.choices(
-            free_cells,
-            weights=weights,
-            k=1
-        )[0]
-        
+        # choices() accepts unnormalized weights and respects the seed
+        person_cell = rng.choices(free_cells, weights=weights, k=1)[0]
         free_cells.remove(person_cell)
 
-    else:
-        person_cell = None
-
-    # Randomly select positions for remaining objects
-    chosen = rng.sample(free_cells, total - (1 if person_cell else 0))
+    # Randomly select positions for the remaining objects
+    chosen = rng.sample(free_cells, total - (1 if person_cell is not None else 0))
 
     objects = {}
     i = 0
 
     for obj_type, count in counts.items():
         for _ in range(count):
-            if obj_type == "Person" and person_cell is not None:
+            if obj_type == "PERSON" and person_cell is not None:
                 objects[person_cell] = obj_type
                 person_cell = None
             else:

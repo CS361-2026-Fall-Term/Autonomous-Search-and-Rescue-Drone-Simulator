@@ -58,7 +58,7 @@ EXCLUSIVE_VIEWS = {"elevation": "probability", "probability": "elevation"}   # b
 
 def load_image(name: str, size: tuple, alpha: bool = True) -> pygame.Surface:
     image = pygame.image.load(os.path.join(IMAGE_DIR, name))
-    image = image.convert_alpha() if alpha else image.convert()
+    image = image.convert_alpha()
     return pygame.transform.smoothscale(image, (max(1, round(size[0])), max(1, round(size[1]))))
 
 
@@ -131,7 +131,7 @@ class Renderer:
         self._painter = ThreadPoolExecutor(max_workers=1) if background_bake else None
         self._pending = None          # (satellite key, future) while a map is being painted
 
-        raw_drone = pygame.image.load(os.path.join(IMAGE_DIR, "drone.png"))
+        raw_drone = pygame.image.load(os.path.join(IMAGE_DIR, "drone.png")).convert_alpha()
         self._drone_aspect = raw_drone.get_height() / raw_drone.get_width()
         self.resize(screen)
 
