@@ -54,3 +54,20 @@ def test_flat_map_is_even():
     for row in probs:
         for p in row:
             assert p == pytest.approx(1 / 16)
+
+# --- Probability map edge cases ---
+
+def test_probability_map_without_last_known_position():
+    from probability import build_probability_map
+    grid = [[0, 1], [0, 0]]
+    prob = build_probability_map(grid, [[0, 0], [0, 0]], None)
+    assert abs(sum(map(sum, prob)) - 1) < 1e-6
+    assert prob[0][0] == prob[1][0] == prob[1][1]   # same terrain, no distance effect
+
+
+def test_probability_map_handles_big_mountain_tiles():
+    from probability import build_probability_map
+    from target_identifier import BIG_MOUNTAIN, BIG_MOUNTAIN_PART
+    grid = [[BIG_MOUNTAIN, BIG_MOUNTAIN_PART], [BIG_MOUNTAIN_PART, BIG_MOUNTAIN_PART], [0, 0]]
+    prob = build_probability_map(grid, [[0, 0]] * 3, (0, 2))
+    assert abs(sum(map(sum, prob)) - 1) < 1e-6

@@ -1,0 +1,295 @@
+"""
+Operator panel on the left of the window, in the style of the Google Maps
+side panel: white, plain type, round action buttons, and switches.
+
+Drawn entirely in code (no images). Sizes are in points and multiplied by
+`scale` (the screen's DPI scale), so the panel stays sharp and the same
+physical size on high-DPI screens. Static parts are painted once onto the
+cached backdrop; only the parts that change are drawn each frame.
+"""
+
+import pygame
+import pygame.gfxdraw
+
+# Google Maps colors
+SURFACE = (255, 255, 255)
+TEXT = (32, 33, 36)
+SECONDARY = (95, 99, 104)
+DIVIDER = (218, 220, 224)
+HOVER = (241, 243, 244)
+BLUE = (26, 115, 232)
+BLUE_HOVER = (23, 94, 196)
+BLUE_TONAL = (232, 240, 254)
+BLUE_TONAL_HOVER = (210, 227, 252)
+TRACK_ON = (138, 180, 248)
+TRACK_OFF = (189, 193, 198)
+WINDOW_BG = (38, 40, 43)       # around the map when it doesn't fill the window
+SHADOW_PX = 8                  # soft shadow the panel casts over the map
+MIN_HEIGHT = 692               # points: the panel's controls need this much height
+
+LAYERS = [                     # (view name, key, label), in key order
+    ("elevation", "1", "Elevation colors"),
+    ("contours", "2", "Contour lines"),
+    ("targets", "3", "Target backlog"),
+    ("searched", "4", "Searched area"),
+    ("probability", "5", "Probability"),
+    ("route", "6", "Planned route"),
+]
+SHORTCUTS = [
+    ("Left click", "Send drone"),
+    ("Right drag", "Search box"),
+    ("Space", "New map"),
+    ("P", "Clear targets"),
+    ("Esc", "Quit"),
+]
+
+
+def make_font(size: int, medium: bool = False) -> pygame.font.Font:
+    """Roboto if installed (Google's typeface), else Segoe UI, else Arial."""
+    names = ["robotomedium", "segoeuisemibold"] if medium else ["roboto", "segoeui"]
+    for name in names:
+        if pygame.font.match_font(name):
+            return pygame.font.SysFont(name, size)
+    return pygame.font.SysFont("arial", size, bold=medium)
+
+
+def aa_circle(surface, color, center, radius):
+    """Filled circle with smooth (anti-aliased) edges."""
+    x, y, r = round(center[0]), round(center[1]), round(radius)
+    pygame.gfxdraw.aacircle(surface, x, y, r, color)
+    pygame.gfxdraw.filled_circle(surface, x, y, r, color)
+
+
+class Sidebar:
+    def __init__(self, width: int, height: int, scale: float = 1.0):
+        self.rect = pygame.Rect(0, 0, width, height)
+        self.s = s = scale
+        px = lambda points: round(points * s)
+        self.px = px
+
+        self.title_font = make_font(px(22))
+        self.subtitle_font = make_font(px(14))
+        self.headline_font = make_font(px(18), medium=True)
+        self.body_font = make_font(px(14))
+        self.section_font = make_font(px(14), medium=True)
+        self.label_font = make_font(px(12), medium=True)
+        self.small_font = make_font(px(12))
+        self._text_cache = {}
+
+        pad = px(24)
+        self.pad = pad
+        inner = width - 2 * pad
+
+        self.headline_y = px(84)
+        self.detail_rows = [px(118) + i * px(32) for i in range(4)]   # position, searched, speed, altitude
+        self.divider_ys = [px(70), px(260)]
+
+        # Round action buttons in a row, labels underneath (like Directions / Save / Share).
+        top, column = px(276), inner // 3
+        self.button_radius = px(20)
+        self.pause_rect, self.reset_rect, self.debug_rect = (
+            pygame.Rect(pad + i * column, top, column, px(68)) for i in range(3))
+        self.divider_ys.append(px(360))
+
+        self.layers_title_y = px(376)
+        row_h = px(36)
+        self.layer_rects = {name: pygame.Rect(0, px(404) + i * row_h, width, row_h)
+                            for i, (name, _, _) in enumerate(LAYERS)}
+        layers_bottom = px(404) + len(LAYERS) * row_h
+        self.divider_ys.append(layers_bottom + px(10))
+
+        self.line_h = line_h = px(18)
+        self.shortcuts_top = height - pad - (len(SHORTCUTS) + 1) * line_h
+        self.show_shortcuts = self.shortcuts_top > layers_bottom + px(12)
+        self.fps_pos = (width - pad, height - pad)
+
+    # --- Clicks ---
+
+    def view_at(self, pos: tuple):
+        """Name of the map layer row under pos, or None."""
+        for name, rect in self.layer_rects.items():
+            if rect.collidepoint(pos):
+                return name
+        return None
+
+    # --- Drawing helpers ---
+
+    def text(self, text: str, font: pygame.font.Font, color: tuple) -> pygame.Surface:
+        """Rendered text, cached because the same strings are drawn every frame."""
+        key = (text, id(font), color)
+        if key not in self._text_cache:
+            if len(self._text_cache) > 500:
+                self._text_cache.clear()
+            self._text_cache[key] = font.render(text, True, color)
+        return self._text_cache[key]
+
+    def _fit(self, text: str, font: pygame.font.Font, width: int) -> str:
+        """Shorten text with an ellipsis so it fits in width pixels."""
+        if font.size(text)[0] <= width:
+            return text
+        while text and font.size(text + "…")[0] > width:
+            text = text[:-1]
+        return text + "…"
+
+    # --- Static parts (painted once into the backdrop) ---
+
+    def draw_shadow(self, surface: pygame.Surface):
+        """Soft shadow the panel casts to its right (drawn after the map, so it falls on it)."""
+        shadow = pygame.Surface((self.px(SHADOW_PX), self.rect.height), pygame.SRCALPHA)
+        for i in range(shadow.get_width()):
+            alpha = round(70 * (1 - i / shadow.get_width()) ** 2)
+            pygame.draw.line(shadow, (0, 0, 0, alpha), (i, 0), (i, self.rect.height))
+        surface.blit(shadow, (self.rect.right, 0))
+
+    def draw_static(self, surface: pygame.Surface):
+        px, pad = self.px, self.pad
+        surface.fill(WINDOW_BG)
+        pygame.draw.rect(surface, SURFACE, self.rect)
+
+        surface.blit(self.text("Bear Grylls Bot", self.title_font, TEXT), (pad, px(16)))
+        surface.blit(self.text("Search and rescue drone", self.subtitle_font, SECONDARY), (pad, px(44)))
+        for y in self.divider_ys:
+            pygame.draw.line(surface, DIVIDER, (0, y), (self.rect.right - 1, y))
+
+        surface.blit(self.text("Map layers", self.section_font, TEXT), (pad, self.layers_title_y))
+        for name, key, label in LAYERS:
+            rect = self.layer_rects[name]
+            cap = pygame.Rect(pad, rect.centery - px(10), px(20), px(20))
+            pygame.draw.rect(surface, DIVIDER, cap, 1, border_radius=px(4))
+            key_text = self.text(key, self.label_font, SECONDARY)
+            surface.blit(key_text, key_text.get_rect(center=cap.center))
+            label_text = self.text(label, self.body_font, TEXT)
+            surface.blit(label_text, label_text.get_rect(midleft=(cap.right + px(14), rect.centery)))
+
+        if self.show_shortcuts:
+            surface.blit(self.text("Keyboard shortcuts", self.label_font, SECONDARY),
+                         (pad, self.shortcuts_top))
+            for i, (keys, action) in enumerate(SHORTCUTS):
+                y = self.shortcuts_top + (i + 1) * self.line_h
+                surface.blit(self.text(keys, self.small_font, TEXT), (pad, y))
+                surface.blit(self.text(action, self.small_font, SECONDARY), (pad + px(88), y))
+
+    # --- Changing parts (drawn every frame) ---
+
+    def draw(self, surface: pygame.Surface, status, fps: float, paused: bool,
+             show_hidden: bool, views: dict, mouse_pos: tuple, waiting_for_lkp: bool):
+        self._draw_status(surface, status, waiting_for_lkp)
+
+        self._action(surface, self.pause_rect, "Resume" if paused else "Pause",
+                     "play" if paused else "pause", mouse_pos, primary=True)
+        self._action(surface, self.reset_rect, "Reset", "reset", mouse_pos)
+        self._action(surface, self.debug_rect, "Hide hidden" if show_hidden else "Show hidden",
+                     "eye" if show_hidden else "eye_off", mouse_pos)
+
+        for name, rect in self.layer_rects.items():
+            if rect.collidepoint(mouse_pos):
+                hover = pygame.Surface(rect.size, pygame.SRCALPHA)
+                hover.fill((*SECONDARY, 22))
+                surface.blit(hover, rect)
+            self._switch(surface, (rect.right - self.pad - self.px(17), rect.centery), views.get(name, False))
+
+        fps_text = self.text(f"{fps:.0f} FPS", self.small_font, SECONDARY)
+        surface.blit(fps_text, fps_text.get_rect(bottomright=self.fps_pos))
+
+    def _draw_status(self, surface, status, waiting_for_lkp):
+        px, pad = self.px, self.pad
+        inner = self.rect.width - 2 * pad
+        if waiting_for_lkp:
+            surface.blit(self.text("Set the last known position", self.headline_font, BLUE),
+                         (pad, self.headline_y))
+            for i, line in enumerate(("Click the map where the person",
+                                      "was last seen to start searching.")):
+                surface.blit(self.text(line, self.body_font, SECONDARY),
+                             (pad, self.detail_rows[0] + px(4) + i * px(22)))
+            return
+
+        headline, *details = status
+        surface.blit(self.text(self._fit(headline, self.headline_font, inner), self.headline_font, TEXT),
+                     (pad, self.headline_y))
+        values = [detail.split(": ", 1)[-1] for detail in details]   # position, searched, speed, altitude
+        labels = ["Position", "Searched", "Speed", "Altitude"]
+        icons = ("pin", "search", "speed", "altitude")
+        for y, icon, label, value in zip(self.detail_rows, icons, labels, values):
+            center_y = y + px(12)
+            self._icon(surface, icon, (pad + px(10), center_y), SECONDARY)
+            value_text = self.text(value, self.body_font, TEXT)
+            surface.blit(value_text, value_text.get_rect(midleft=(pad + px(36), center_y)))
+            label_text = self.text(label, self.small_font, SECONDARY)
+            surface.blit(label_text, label_text.get_rect(midright=(self.rect.width - pad, center_y)))
+
+        # Progress bar under "Searched", like Google's linear progress indicator.
+        try:
+            fraction = float(values[1].rstrip("%")) / 100
+        except ValueError:
+            fraction = 0.0
+        bar = pygame.Rect(pad + px(36), self.detail_rows[1] + px(26), inner - px(36), px(4))
+        pygame.draw.rect(surface, BLUE_TONAL_HOVER, bar, border_radius=px(2))
+        done = bar.copy()
+        done.width = max(0, round(bar.width * min(fraction, 1.0)))
+        if done.width:
+            pygame.draw.rect(surface, BLUE, done, border_radius=px(2))
+
+    def _action(self, surface, rect, label, icon, mouse_pos, primary=False):
+        """Round button with its label underneath."""
+        hover = rect.collidepoint(mouse_pos)
+        center = (rect.centerx, rect.top + self.button_radius)
+        if primary:
+            fill, fg = (BLUE_HOVER if hover else BLUE), SURFACE
+        else:
+            fill, fg = (BLUE_TONAL_HOVER if hover else BLUE_TONAL), BLUE
+        aa_circle(surface, fill, center, self.button_radius)
+        self._icon(surface, icon, center, fg)
+        label_text = self.text(label, self.label_font, BLUE)
+        surface.blit(label_text, label_text.get_rect(midtop=(rect.centerx, rect.top + 2 * self.button_radius + self.px(6))))
+
+    def _switch(self, surface, center, on: bool):
+        """Material-style switch: blue thumb on a light blue track when on, grey when off."""
+        px = self.px
+        track = pygame.Rect(0, 0, px(34), px(14))
+        track.center = center
+        pygame.draw.rect(surface, TRACK_ON if on else TRACK_OFF, track, border_radius=track.height // 2)
+        thumb = (track.right - px(7), track.centery) if on else (track.left + px(7), track.centery)
+        aa_circle(surface, (0, 0, 0, 40), (thumb[0], thumb[1] + 1), px(10))   # soft shadow
+        aa_circle(surface, BLUE if on else SURFACE, thumb, px(10))
+        if not on:
+            pygame.gfxdraw.aacircle(surface, round(thumb[0]), round(thumb[1]), px(10), DIVIDER)
+
+    def _icon(self, surface, icon, center, color):
+        """Small line icons in the Material style, scaled with the panel."""
+        cx, cy = center
+        u = self.s          # 1 point
+        w = max(2, round(2 * u))
+        if icon == "pause":
+            for x in (cx - 5 * u, cx + 2 * u):
+                pygame.draw.rect(surface, color, (round(x), round(cy - 7 * u), round(3.5 * u), round(14 * u)))
+        elif icon == "play":
+            pygame.draw.polygon(surface, color, [(cx - 4 * u, cy - 7 * u), (cx - 4 * u, cy + 7 * u), (cx + 7 * u, cy)])
+        elif icon == "reset":
+            box = pygame.Rect(0, 0, round(15 * u), round(15 * u))
+            box.center = (round(cx), round(cy))
+            pygame.draw.arc(surface, color, box, 0.7, 5.8, w)
+            pygame.draw.polygon(surface, color, [(cx + 2 * u, cy - 10 * u), (cx + 9 * u, cy - 5 * u), (cx + 2 * u, cy - 2 * u)])
+        elif icon in ("eye", "eye_off"):
+            pygame.draw.ellipse(surface, color, (round(cx - 9 * u), round(cy - 5.5 * u), round(18 * u), round(11 * u)), w)
+            aa_circle(surface, color, (cx, cy), 3 * u)
+            if icon == "eye_off":
+                pygame.draw.line(surface, color, (cx - 8 * u, cy + 7 * u), (cx + 8 * u, cy - 7 * u), w)
+        elif icon == "pin":
+            aa_circle(surface, color, (cx, cy - 3 * u), 6 * u)
+            pygame.draw.polygon(surface, color, [(cx - 5 * u, cy - 0 * u), (cx + 5 * u, cy), (cx, cy + 8 * u)])
+            aa_circle(surface, SURFACE, (cx, cy - 3 * u), 2.2 * u)
+        elif icon == "search":
+            pygame.draw.circle(surface, color, (round(cx - 2 * u), round(cy - 2 * u)), round(6 * u), w)
+            pygame.draw.line(surface, color, (cx + 2 * u, cy + 2 * u), (cx + 7 * u, cy + 7 * u), w + 1)
+        elif icon == "altitude":   # mountain with an arrow above it
+            pygame.draw.polygon(surface, color, [(cx - 9 * u, cy + 7 * u), (cx - 2 * u, cy - 2 * u),
+                                                 (cx + 2 * u, cy + 2 * u), (cx + 4 * u, cy),
+                                                 (cx + 9 * u, cy + 7 * u)])
+            pygame.draw.line(surface, color, (cx + 4 * u, cy - 4 * u), (cx + 4 * u, cy - 10 * u), w)
+            pygame.draw.polygon(surface, color, [(cx + 1 * u, cy - 7 * u), (cx + 7 * u, cy - 7 * u),
+                                                 (cx + 4 * u, cy - 11 * u)])
+        elif icon == "speed":
+            box = pygame.Rect(0, 0, round(16 * u), round(16 * u))
+            box.center = (round(cx), round(cy + 2 * u))
+            pygame.draw.arc(surface, color, box, 0, 3.1416, w)
+            pygame.draw.line(surface, color, (cx, cy + 2 * u), (cx + 5 * u, cy - 3 * u), w)

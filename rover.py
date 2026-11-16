@@ -2,12 +2,15 @@ from grid import Grid, DIRECTIONS
 from sensor import LidarSensor
 from astar import astar
 from frontier import nearest_frontier, UNKNOWN
+import math
 import numpy as np
 
 # Rover states
 MOVING = 'moving'
 SUCCESS = 'success'
 STUCK = 'stuck'
+
+CREEP_SPEED = 0.3   # tiles per second: slowest speed while braking, so the rover always arrives
 
 
 class OptimisticGrid:
@@ -38,15 +41,20 @@ class Rover:
 
     Can be driven two ways:
     - run(): plan and drive the whole route at once (headless / replay)
-    - update(dt): drive in real time, `speed` cells per second
+    - update(dt): drive in real time, at up to `speed` cells per second
     """
 
     def __init__(self, grid: Grid, start: tuple, goal: tuple, sensor_radius: int = 4,
-                 speed: float = 3.0, max_steps: int = 5000, diagonal_cost: float = 1.0):
+                 speed: float = 3.0, max_steps: int = 5000, diagonal_cost: float = 1.0,
+                 acceleration: float = None, start_speed: float = 0.0, brake_at_goal: bool = True):
         """
         diagonal_cost: how many straight steps' worth of time a diagonal step takes.
             1.0 (default) treats diagonals like straight steps; sqrt(2) makes the
             rover move at the same real speed in every direction.
+        acceleration: tiles per second per second for speeding up and braking.
+            None (default) means the rover is at full speed instantly.
+        start_speed: speed already reached when this route starts (e.g. from the last one).
+        brake_at_goal: slow down so the rover comes to rest exactly at the goal.
         """
         self.ground_truth = grid
         self.start = start
@@ -56,6 +64,9 @@ class Rover:
         self.speed = speed
         self.max_steps = max_steps
         self.diagonal_cost = diagonal_cost
+        self.acceleration = acceleration
+        self.brake_at_goal = brake_at_goal
+        self.velocity = speed if acceleration is None else min(start_speed, speed)
 
         self.known_map = Grid(grid.width, grid.height, obstacle_ratio=0.0)
         self.known_map.grid = np.full((grid.height, grid.width), UNKNOWN, dtype=int)
@@ -145,6 +156,28 @@ class Rover:
             return self.diagonal_cost
         return 1.0
 
+    def remaining_distance(self) -> float:
+        """Distance left along the planned path, in straight steps (a diagonal counts diagonal_cost)."""
+        total = 0.0
+        for (x0, y0), (x1, y1) in zip(self.path, self.path[1:]):
+            total += self.diagonal_cost if x0 != x1 and y0 != y1 else 1.0
+        return max(total - self._step_timer, 0.0)
+
+    def _change_speed(self, dt: float):
+        """
+        Speed up toward full speed at `acceleration`, and brake in time to stop
+        at the goal: the fastest speed that can still stop in the distance left
+        is sqrt(2 * acceleration * distance).
+        """
+        if self.acceleration is None:
+            self.velocity = self.speed
+            return
+        target = self.speed
+        if self.brake_at_goal:
+            stopping = math.sqrt(2 * self.acceleration * self.remaining_distance())
+            target = min(target, max(stopping, CREEP_SPEED))
+        self.velocity = min(self.velocity + self.acceleration * dt, target)
+
     @property
     def step_progress(self) -> float:
         """How far (0 to 1) the rover is through its current step."""
@@ -203,7 +236,8 @@ class Rover:
             return entered
 
         self.plan_ahead()
-        self._step_timer += dt * self.speed
+        self._change_speed(dt)
+        self._step_timer += dt * self.velocity
         while self.state == MOVING:
             cost = self._step_cost()
             if self._step_timer < cost:

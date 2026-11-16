@@ -1,392 +1,383 @@
 """
 Pygame drawing for the simulation. Reads simulation state; never changes it.
 
-Tiles are drawn in an angled view: each row is half a tile image tall, so
-rows overlap and the tile images look like raised blocks.
+The map is a flat, top-down satellite-style picture (see satellite.py). It is
+painted once per map and window size, and cached on one surface, so each
+frame only blits that surface and draws the moving parts on top: view cone,
+route, objects, drone. The window can be resized or maximized at any time;
+resize() lays everything out again for the new size.
 """
 
 import os
 import math
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
 import pygame
+
 import config
+import satellite
 from motion import cone_weights, fade_toward, beam_brightness
-from target_identifier import TREE, MOUNTAIN, BIG_MOUNTAIN, BIG_MOUNTAIN_PART,WATER,SAND,EMPTY,MOUNTAIN_TOP
+from sidebar import Sidebar, MIN_HEIGHT, aa_circle, make_font
 
 IMAGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "images")
 
-# OBJECT_COLORS = {
-#     "PERSON": (220, 50, 50),
-#     "ANIMAL": (240, 150, 40),
-#     "ROCK":   (140, 140, 140),
-# }
-UNKNOWN_COLOR = (250, 220, 60)
-FOUND_COLOR = (255, 255, 255)
-TEXT_COLOR = (50, 50, 50)
-FOV_COLOR = (80, 160, 255, 70) 
-FONT_SIZE = 18
-SELECT_COLOR = (0, 255, 0, 70)
-TARGET_COLOR = (255, 0, 0, 70)
-VISITED_COLOR = (255, 255, 255, 70)
-QUEUED_TARGET_COLOR = (255, 255, 0, 70)
-CONTOUR_COLOR = (40, 40, 40)
-HEADING_COLOR = (255, 90, 20)   # marker showing which way the drone faces
+# Overlay colors: Google's blue, red, yellow, and white, which read on any terrain.
+GOOGLE_BLUE = (26, 115, 232)
+GOOGLE_RED = (234, 67, 53)
+GOOGLE_YELLOW = (251, 188, 4)
+WHITE = (255, 255, 255)
+FOV_COLOR = (66, 133, 244, 100)       # view cone, like the beam on Google Maps' location dot
+SELECT_COLOR = GOOGLE_BLUE            # area being dragged
+TARGET_COLOR = GOOGLE_RED             # current operator target
+QUEUED_TARGET_COLOR = GOOGLE_YELLOW   # queued operator targets
+VISITED_COLOR = WHITE                 # tiles the camera has covered
+HOVER_COLOR = WHITE                   # tile under the mouse
+FILL_ALPHA = 80                       # see-through fill of target, selection, and visited tiles
+ROUTE_COLOR = GOOGLE_BLUE             # planned route, like a Google Maps route
+ROUTE_CASING = WHITE                  # light edge so the route also reads on dark forest
+PIN_DOT = (165, 14, 14)               # dark center of the destination pin
+SHADOW_OFFSET = (3, 4)                # pixels at cruise height and a 15 px tile; the sun is in the
+                                      # north-west, so shadows fall south-east
+SHADOW_ALPHA = 110
+TINT_ALPHA = 150                      # opacity of the elevation / probability color layers
+RESIZE_SETTLE = 0.3                   # seconds a new window size must last before the map is repainted
+
 DRONE_IMAGE_FACING = 90         # direction the drone image faces as drawn (90 = north): its wide side is the front
-DRONE_WIDTH_TILES = 1.6         # drone image width, in tiles; height keeps the image's own proportions
+DRONE_WIDTH_TILES = 1.1         # drone image width, in tiles; height keeps the image's own proportions
+ICON_HEIGHT_TILES = 1.75        # height of the person, animal, rock, and "?" icons, in tiles
 ROTATION_STEP = 5               # rotated drone images are cached every 5 degrees
 FOV_SHADE_LEVELS = 32           # shades between transparent and full FOV_COLOR
+
+# Layers the operator can switch on and off (keys in game.py).
+VIEWS = ("elevation", "contours", "targets", "searched", "probability", "route")
+VIEWS_ON_AT_START = {"contours"}
+EXCLUSIVE_VIEWS = {"elevation": "probability", "probability": "elevation"}   # both tint the map
 
 
 def load_image(name: str, size: tuple, alpha: bool = True) -> pygame.Surface:
     image = pygame.image.load(os.path.join(IMAGE_DIR, name))
     image = image.convert_alpha() if alpha else image.convert()
-    return pygame.transform.scale(image, size)
+    return pygame.transform.smoothscale(image, (max(1, round(size[0])), max(1, round(size[1]))))
 
-def load_image_tall(name: str, size: tuple, alpha: bool = True) -> pygame.Surface:
+
+def load_icon(name: str, height: float) -> pygame.Surface:
+    """Load an image `height` pixels tall, keeping its proportions."""
     image = pygame.image.load(os.path.join(IMAGE_DIR, name))
-    image = image.convert_alpha() if alpha else image.convert()
-    return pygame.transform.scale(image, (size[0],size[1]*3))
+    width = height * image.get_width() / image.get_height()
+    return load_image(name, (width, height))
+
+
+def gradient_color(value: float, sharpness: float = 1.5) -> tuple:
+    """Blue -> cyan -> green -> yellow -> red for value 0 -> 1, with extra contrast around the middle."""
+    value = max(0.0, min(1.0, value))
+    if value < 0.5:
+        value = 0.5 * math.pow(value * 2, sharpness)
+    else:
+        value = 1.0 - 0.5 * math.pow((1.0 - value) * 2, sharpness)
+
+    scaled = value * 4.0
+    segment = min(int(scaled), 3)
+    f = scaled - segment
+    if segment == 0:      # blue to cyan
+        return (0, int(255 * f), 255)
+    if segment == 1:      # cyan to green
+        return (0, 255, int(255 * (1 - f)))
+    if segment == 2:      # green to yellow
+        return (int(255 * f), 255, 0)
+    return (255, int(255 * (1 - f)), 0)   # yellow to red
+
+
+def paint_map(codes, elevation, moisture, tile: int, seed: int) -> tuple:
+    """The slow part of drawing a map (numpy only, safe to run on another thread)."""
+    rgb = satellite.bake(codes, elevation, moisture, tile, tile, seed=seed)
+    contours = satellite.contour_layer(codes, elevation, tile, tile)
+    return rgb, contours
 
 
 class Renderer:
-    def __init__(self, screen: pygame.Surface, map_width: int, map_height: int, sidebar_width: int):
-        self.screen = screen
+    def __init__(self, screen: pygame.Surface, map_width: int, map_height: int, sidebar_width: int,
+                 ui_scale: float = 1.0, background_bake: bool = False):
+        """
+        Args:
+            sidebar_width: Panel width in points; multiplied by ui_scale.
+            ui_scale: Screen DPI scale (1.25 at 125% display scaling), so text and
+                controls are drawn sharp and at the same physical size.
+            background_bake: Paint new maps on a worker thread so the window never
+                freezes; a placeholder shows until the picture is ready.
+        """
         self.map_width = map_width
         self.map_height = map_height
-        self.sidebar_width = sidebar_width
-        self.probabilty_map = None
+        self.sidebar_points = sidebar_width
+        self.ui_scale = ui_scale
+        self.probability_map = None   # set by game.py once the last known position is picked
         self.p_max = None
-        self.map_x_offset = sidebar_width
-        self.show_hidden_objects = True # Debugging hidden objects (used to be final)
-        
-        # view mode toggles:
-        #   0:Topographic gradient 
-        #   1:Physical elevation
-        #   2:Current Target backlog
-        #   3:Visted tiles
-        self.view_modes=[False,True,False,False,False]
+        self.show_hidden_objects = True   # Debug button: show objects the drone hasn't found yet
+        self.views = {name: name in VIEWS_ON_AT_START for name in VIEWS}
 
-        self.tile_w = (screen.get_width() - sidebar_width) // map_width
-        self.tile_h = int((screen.get_height()*0.9) / ((map_height + 1) * 0.5))
-        self.row_h = self.tile_h / 2
-        self.buffer = screen.get_height()*0.05
-        self.terrain = None   # set in draw(), used to map clicks onto raised tiles
+        self.hovered = None    # tile under the mouse, set in update()
+        self.frame_dt = 0.0    # seconds since the last frame, set in update()
+        self.fps = 0.0         # game.py puts the FPS here so we can show it
+        self.mouse_pos = (0, 0)
+        self.cone_alpha = {}   # tile -> current cone shade (0 to 1), eased over time
 
-        # Hovered tiles rise up, then sink back when the mouse leaves.
-        self.hover_max = self.tile_w / 5      # pixels
-        self.hover_speed = self.tile_w * 0.4  # pixels per second
-        self.lift = [[0.0] * map_width for _ in range(map_height)]
+        # PBI-10: the map is painted once and saved here. Painted again only when it changes.
+        self._satellite = None        # satellite picture of the current map
+        self._contours = None         # contour lines of the current map, see-through
+        self._satellite_key = None
+        self._backdrop = None         # whole window: panel, map, and any tint or contour layer
+        self._backdrop_key = None
+        self._painter = ThreadPoolExecutor(max_workers=1) if background_bake else None
+        self._pending = None          # (satellite key, future) while a map is being painted
 
-        tile_size = (self.tile_w, self.tile_h)
-        self.background = load_image("background.jpg", screen.get_size(), alpha=False)
-        self.base = load_image_tall("tall/base_tile.png", tile_size)
-        self.tree = load_image_tall("tall/tree_tile.png", tile_size)
-        self.mountain = load_image_tall("tall/mountain_tile.png", tile_size)
-        self.sand = load_image_tall("tall/sand_tile.png", tile_size)
-        self.water = load_image_tall("tall/water_tile.png", tile_size)
-        self.mountain_top = load_image_tall("tall/mountain_top_tile.png", tile_size)
-
-        self.animal = load_image("animal.png", (self.tile_w * 2, self.tile_h))
-        self.rock = load_image("rock.png", (self.tile_w * 2, self.tile_h))
-        self.missing_person = load_image("missing_person.png", tile_size)
-        self.question_op = load_image("question.png", tile_size)
-        self.question_tp = load_image("question.png", tile_size)
-        self.question_tp.set_alpha(160) # partially transparent
-
-        self.obj_images = {
-            "PERSON": self.missing_person,
-            "ANIMAL": self.animal,
-            "ROCK": self.rock
-        }
-
-        self.big_mountain = load_image("fancy/mountain_tile.png", (self.tile_w * 2, self.tile_h * 2))
         raw_drone = pygame.image.load(os.path.join(IMAGE_DIR, "drone.png"))
+        self._drone_aspect = raw_drone.get_height() / raw_drone.get_width()
+        self.resize(screen)
+
+    def close(self):
+        """Stop the painting thread (call when the game quits)."""
+        if self._painter is not None:
+            self._painter.shutdown(wait=False, cancel_futures=True)
+
+    # --- Layout ---
+
+    def resize(self, screen: pygame.Surface):
+        """Lay everything out for the window's current size."""
+        self.screen = screen
+        width, height = screen.get_size()
+        panel_w = min(round(self.sidebar_points * self.ui_scale), width // 2)
+
+        # Square tiles, as big as fit right of the panel; the map is centered there.
+        area = pygame.Rect(panel_w, 0, width - panel_w, height)
+        self.tile_w = self.tile_h = max(4, min(area.width // self.map_width, area.height // self.map_height))
+        self.map_rect = pygame.Rect(0, 0, self.tile_w * self.map_width, self.tile_h * self.map_height)
+        self.map_rect.center = area.center
+        self.map_x_offset, self.map_y_offset = self.map_rect.topleft
+
+        # On a short window the panel shrinks to fit rather than running off the bottom.
+        self.panel = Sidebar(panel_w, height, min(self.ui_scale, height / MIN_HEIGHT))
+        self.debug_button_hb = self.panel.debug_rect     # button hit boxes, used by game.py
+        self.pause_button_hb = self.panel.pause_rect
+        self.reset_button_hb = self.panel.reset_rect
+        self.loading_font = make_font(round(14 * self.ui_scale))
+
+        icon_h = self.tile_h * ICON_HEIGHT_TILES
+        self.obj_images = {
+            "PERSON": load_icon("missing_person.png", icon_h),
+            "ANIMAL": load_icon("animal.png", icon_h),
+            "ROCK": load_icon("rock.png", icon_h * 0.8),
+        }
+        self.question_op = load_icon("question.png", icon_h)
+        self.question_tp = load_icon("question.png", icon_h)
+        self.question_tp.set_alpha(160)   # partially transparent
+        self.icon_shadow = pygame.Surface((self.tile_w, max(1, self.tile_h // 2)), pygame.SRCALPHA)
+        pygame.draw.ellipse(self.icon_shadow, (0, 0, 0, SHADOW_ALPHA), self.icon_shadow.get_rect())
+
         drone_w = self.tile_w * DRONE_WIDTH_TILES
-        drone_h = drone_w * raw_drone.get_height() / raw_drone.get_width()   # keep proportions
-        self.drone = load_image("drone.png", (drone_w, drone_h))
-        self.rotated_drones = {}   # angle -> rotated drone image, filled as needed
+        self.drone = load_image("drone.png", (drone_w, drone_w * self._drone_aspect))
+        self.rotated_drones = {}   # angle -> (rotated drone image, its shadow), filled as needed
+        self.drone_radius = drone_w / 2   # the heading marker sits just outside this
+
         # View cone shades from transparent to full FOV_COLOR (32 levels, so fades look smooth).
         self.fov_shades = []
         for level in range(FOV_SHADE_LEVELS):
-            shade = pygame.Surface((self.tile_w, int(self.row_h)), pygame.SRCALPHA)
+            shade = pygame.Surface((self.tile_w, self.tile_h), pygame.SRCALPHA)
             shade.fill((*FOV_COLOR[:3], round(FOV_COLOR[3] * level / (FOV_SHADE_LEVELS - 1))))
             self.fov_shades.append(shade)
-        self.cone_alpha = {}   # tile -> current cone shade (0 to 1), eased over time
-        self.frame_dt = 0.0    # seconds since the last frame, set in update()
+        self.tile_fills = {}   # color -> see-through tile-sized surface
 
-        self.sidebar = load_image("sidebar.png", (200, 750))
-        self.button_dimensions = (150, self.screen.get_height() // 10)
-        self.button_vgap = 25
+        self.line_w = max(1, round(self.ui_scale))
+        self.route_w = max(3, round(self.tile_w * 0.25))
+        self._backdrop_key = None
+        self._resized_at = time.perf_counter()
 
-        self.debug = load_image("debug.png", (self.button_dimensions))
-        self.pause = load_image("pause.png", (self.button_dimensions))
-        self.resume = load_image("resume.png", (self.button_dimensions))
-        self.reset = load_image("reset.png", (self.button_dimensions))
+    # --- Views ---
 
-        self.debug_button_hb = pygame.Rect(50, 150, self.button_dimensions[0], self.button_dimensions[1])
-        self.pause_button_hb = pygame.Rect(50, 150 + self.button_dimensions[1] + self.button_vgap, self.button_dimensions[0], self.button_dimensions[1])
-        self.reset_button_hb = pygame.Rect(50, 150 + (self.button_dimensions[1] + self.button_vgap) * 2, self.button_dimensions[0], self.button_dimensions[1])
+    def toggle_view(self, name: str):
+        """Switch a layer on or off. Elevation and probability colors replace each other."""
+        self.views[name] = not self.views[name]
+        if self.views[name] and name in EXCLUSIVE_VIEWS:
+            self.views[EXCLUSIVE_VIEWS[name]] = False
 
-        self.font = pygame.font.SysFont(None, FONT_SIZE)
+    def toggle_debug(self):
+        self.show_hidden_objects = not self.show_hidden_objects
 
-        self.empty = pygame.Surface((self.tile_w, int(self.row_h)), pygame.SRCALPHA)
-
-        self.fov_tile = pygame.Surface((self.tile_w, int(self.row_h)), pygame.SRCALPHA)
-        self.fov_tile.fill(FOV_COLOR)
-
-        self.select_tile = pygame.Surface((self.tile_w, int(self.row_h)), pygame.SRCALPHA)
-        self.select_tile.fill(SELECT_COLOR)
-
-        self._tint_cache = {}   # (id(image), elevation) -> tinted copy of image
-
-        # PBI-10: we draw the map one time and save the picture here
-        self._terrain_cache = None
-        self._terrain_cache_key = None
-        self.lifted_columns = set()   # columns where the mouse is lifting a tile
-        self.fps = 0.0                # game.py puts the FPS here so we can show it
+    def view_at(self, screen_pos: tuple):
+        """Name of the map layer whose row in the panel is under screen_pos, or None."""
+        return self.panel.view_at(screen_pos)
 
     # --- Coordinates ---
 
-    def tile_top(self, pos: tuple, terrain, use_lift: bool = True) -> float:
-        """Screen y of a tile's top edge. Every layer uses this so they line up."""
-        x, y = pos
-        lift = self.lift[y][x] if use_lift else 0
-        return y * self.row_h - (terrain.elevation[y][x] if self.view_modes[1] else 0) - lift + self.buffer
-
     def screen_to_tile(self, screen_pos: tuple):
         """Return the (x, y) tile under a screen position, or None if off the map."""
-        if screen_pos[0] < self.map_x_offset:
+        if not self.map_rect.collidepoint(screen_pos):
             return None
-        x = int((screen_pos[0] - self.map_x_offset) // self.tile_w)
-        if not 0 <= x < self.map_width:
-            return None
-        if self.terrain is None:
-            y = int((screen_pos[1] - self.buffer) // self.row_h)
-            return (x, y) if 0 <= y < self.map_height else None
-        # Rows lower on screen are drawn on top, so check from the bottom up.
-        for y in range(self.map_height - 1, -1, -1):
-            top = self.tile_top((x, y), self.terrain)
-            if top <= screen_pos[1] < top + self.row_h:
-                return (x, y)
-        return None
+        return (int((screen_pos[0] - self.map_x_offset) // self.tile_w),
+                int((screen_pos[1] - self.map_y_offset) // self.tile_h))
 
-    def tile_center(self, pos: tuple, terrain) -> tuple:
-        """Screen position for the middle of a tile's top face."""
-        x, _ = pos
-        return (int(self.map_x_offset + (x + 0.5) * self.tile_w), int(self.tile_top(pos, terrain) + self.row_h / 2))
+    def tile_rect(self, pos: tuple) -> pygame.Rect:
+        x, y = pos
+        return pygame.Rect(self.map_x_offset + x * self.tile_w, self.map_y_offset + y * self.tile_h,
+                           self.tile_w, self.tile_h)
+
+    def tile_center(self, pos: tuple) -> tuple:
+        """Screen position of the middle of a tile. pos may be fractional (between tiles)."""
+        x, y = pos
+        return (self.map_x_offset + (x + 0.5) * self.tile_w, self.map_y_offset + (y + 0.5) * self.tile_h)
 
     # --- Animation ---
 
     def update(self, dt: float, mouse_pos: tuple):
-        """Advance the hover animation by dt seconds."""
         self.frame_dt = dt
-        hovered = self.screen_to_tile(mouse_pos)
-        step = self.hover_speed * dt
-        self.lifted_columns = set()
-        for y, row in enumerate(self.lift):
-            for x, lift in enumerate(row):
-                if (x, y) == hovered:
-                    row[x] = min(lift + step, self.hover_max)
-                else:
-                    row[x] = max(lift - step, 0.0)
-                if row[x] > 0:
-                    self.lifted_columns.add(x)
+        self.mouse_pos = mouse_pos
+        self.hovered = self.screen_to_tile(mouse_pos)
 
     # --- Drawing ---
 
-    def draw(self, sim,selecting,select_end,lkp=False):
-        self.terrain = sim.terrain
-        self._draw_terrain_cached(sim.terrain)
+    def draw(self, sim, selecting, select_end, lkp=False):
+        self.screen.blit(self._get_backdrop(sim.terrain), (0, 0))
+
         if sim.mission:
-            self._draw_objects(sim.mission, sim.terrain)
-            self._draw_drone(sim, sim.terrain)
+            if self.views["searched"]:
+                self._fill_tiles(sim.mission.searched, VISITED_COLOR, outline=False)
+            if self.views["targets"]:
+                self._fill_tiles(sim.targets, QUEUED_TARGET_COLOR)
+                if sim.current_target is not None:
+                    self._fill_tiles([sim.current_target], TARGET_COLOR)
             self._draw_smooth_fov(sim, sim.terrain)
-        
-        self._draw_sidebar()
-        self._draw_buttons(sim.paused)
+            if self.views["route"]:
+                self._draw_route(sim)
+            self._draw_objects(sim.mission)
+            self._draw_drone(sim)
 
-        # Values are for mission status, location, % map searched, and speed.
-        if not lkp:
-            self._draw_status(*sim.status())
+        self._draw_select(selecting, select_end)
+        if self.hovered is not None:
+            pygame.draw.rect(self.screen, HOVER_COLOR, self.tile_rect(self.hovered), 1)
+
+        self.panel.draw(self.screen, None if lkp else sim.status(), self.fps, sim.paused,
+                        self.show_hidden_objects, self.views, self.mouse_pos, waiting_for_lkp=lkp)
+
+    # --- Map picture (cached) ---
+
+    def _get_backdrop(self, terrain) -> pygame.Surface:
+        """Panel, satellite map, and tint and contour layers, combined once and reused every frame."""
+        satellite_key = (id(terrain), terrain.version, id(terrain.terrain), self.tile_w)
+        if satellite_key != self._satellite_key:
+            same_map = self._satellite_key is not None and self._satellite_key[:3] == satellite_key[:3]
+            settling = same_map and time.perf_counter() - self._resized_at < RESIZE_SETTLE
+            if settling or not self._paint_satellite(terrain, satellite_key):
+                return self._placeholder_backdrop(stretch_old=same_map)
+
+        tint = None
+        if self.views["elevation"]:
+            tint = "elevation"
+        elif self.views["probability"] and self.probability_map is not None:
+            tint = "probability"
+        key = (satellite_key, tint, id(self.probability_map), self.views["contours"], self.screen.get_size())
+        if key != self._backdrop_key:
+            backdrop = pygame.Surface(self.screen.get_size()).convert()
+            self.panel.draw_static(backdrop)
+            backdrop.blit(self._satellite, self.map_rect.topleft)
+            if tint == "elevation":
+                low, high = config.MIN_ELEVATION, config.MAX_ELEVATION
+                backdrop.blit(self._tint_layer(terrain.elevation, lambda e: (e - low) / (high - low)),
+                              self.map_rect.topleft)
+            elif tint == "probability":
+                p_max = self.p_max or 1.0
+                backdrop.blit(self._tint_layer(self.probability_map, lambda p: p / p_max),
+                              self.map_rect.topleft)
+            if self.views["contours"]:
+                backdrop.blit(self._contours, self.map_rect.topleft)
+            self.panel.draw_shadow(backdrop)
+            self._backdrop = backdrop
+            self._backdrop_key = key
+        return self._backdrop
+
+    def _paint_satellite(self, terrain, key) -> bool:
+        """
+        Make the satellite picture for key. Returns False if it is still being
+        painted on the worker thread (try again next frame).
+        """
+        if self._painter is None:
+            result = paint_map(terrain.terrain, terrain.elevation, terrain.moisture,
+                               self.tile_w, terrain.texture_seed)
         else:
-            self._draw_status('Click Last Known Position',None, None, None)
+            if self._pending is None or self._pending[0] != key:
+                snapshot = (np.array(terrain.terrain), np.array(terrain.elevation),
+                            np.array(terrain.moisture), self.tile_w, terrain.texture_seed)
+                self._pending = (key, self._painter.submit(paint_map, *snapshot))
+            if not self._pending[1].done():
+                return False
+            result = self._pending[1].result()
+            self._pending = None
 
-        if self.view_modes[2] and sim.targets:
-            self._draw_blank_tile(sim.targets,sim.terrain,QUEUED_TARGET_COLOR)
-            if sim.current_target is not None:
-                self._draw_blank_tile([sim.current_target],sim.terrain, TARGET_COLOR)
-        if self.view_modes[3] and sim.mission:
-            self._draw_blank_tile(list(sim.mission.searched), self.terrain, VISITED_COLOR)
-        self._draw_select(selecting,select_end,sim.terrain)
+        rgb, alpha = result
+        self._satellite = pygame.surfarray.make_surface(rgb.swapaxes(0, 1)).convert()
+        self._contours = pygame.Surface(self._satellite.get_size(), pygame.SRCALPHA)
+        self._contours.fill(satellite.CONTOUR_COLOR)
+        pygame.surfarray.pixels_alpha(self._contours)[:] = alpha.swapaxes(0, 1)
+        self._satellite_key = key
+        self._backdrop_key = None
+        return True
 
+    def _placeholder_backdrop(self, stretch_old: bool) -> pygame.Surface:
+        """
+        Shown while the map is being painted: the old picture stretched to the
+        new size (after a resize), or "Loading map" (for a new map).
+        """
+        backdrop = pygame.Surface(self.screen.get_size()).convert()
+        self.panel.draw_static(backdrop)
+        if stretch_old and self._satellite is not None:
+            backdrop.blit(pygame.transform.scale(self._satellite, self.map_rect.size), self.map_rect.topleft)
+        else:
+            label = self.loading_font.render("Loading map…", True, (189, 193, 198))
+            backdrop.blit(label, label.get_rect(center=self.map_rect.center))
+        self.panel.draw_shadow(backdrop)
+        self._backdrop_key = None
+        return backdrop
 
-    def _draw_select(self,selecting,select_end,terrain):
+    def _tint_layer(self, values, to_unit) -> pygame.Surface:
+        """
+        See-through color layer over the map: each tile's value (0-1 after to_unit)
+        becomes a gradient color, smoothly blended between tiles.
+        """
+        colors = np.array([[gradient_color(to_unit(v)) for v in row] for row in values], dtype=np.uint8)
+        small = pygame.surfarray.make_surface(colors.swapaxes(0, 1))
+        layer = pygame.transform.smoothscale(small, self.map_rect.size)
+        layer.set_alpha(TINT_ALPHA)
+        return layer
+
+    # --- Overlays ---
+
+    def _tile_fill(self, color: tuple) -> pygame.Surface:
+        if color not in self.tile_fills:
+            fill = pygame.Surface((self.tile_w, self.tile_h), pygame.SRCALPHA)
+            fill.fill((*color[:3], FILL_ALPHA))
+            self.tile_fills[color] = fill
+        return self.tile_fills[color]
+
+    def _fill_tiles(self, cells, color: tuple, outline: bool = True):
+        """Shade tiles with a see-through color, optionally with a solid edge."""
+        fill = self._tile_fill(color)
+        for cell in cells:
+            rect = self.tile_rect(cell)
+            self.screen.blit(fill, rect)
+            if outline:
+                pygame.draw.rect(self.screen, color, rect, 1)
+
+    def _draw_select(self, selecting, select_end):
+        """The box the operator is dragging: see-through fill and a solid edge around it."""
         if selecting is None:
             return
-        (sx,sy) = selecting
-        (ex,ey) = select_end
-        if sy > ey:
-            sy,ey = ey,sy
-        if sx > ex:
-            sx,ex = ex,sx
-        self._draw_blank_tile([(x,y) for x in range(sx,ex+1) for y in range(sy,ey+1)],terrain,SELECT_COLOR)
-        # for x in range(sx,ex+1):
-        #     for y in range(sy,ey+1):
-        #         self.screen.blit(self.select_tile, (x * self.tile_w, (self.row_h*0.5)+self.tile_top((x, y), terrain)))
-        
-
-    def _get_elevation_color(self, val,sharpness):
-        
-        # if upper_bound == lower_bound:
-        #     return  pygame.Color(0, 255, 0)
-            
-        # 1. Normalize and clamp between 0.0 and 1.0
-        pct = val
-        
-        # 2. Make it Dramatic: Apply a contrast S-curve (Sigmoid-ish)
-        # This accelerates the transition away from the center, creating steeper color contrast
-        if pct < 0.5:
-            pct = 0.5 * math.pow(pct * 2, sharpness)
-        else:
-            pct = 1.0 - 0.5 * math.pow((1.0 - pct) * 2, sharpness)
-            
-        # 3. Map to 4 color segments: Blue -> Cyan -> Green -> Yellow -> Red
-        # Multiply by 4 because we have 4 transitions
-        scaled_pct = pct * 4.0
-        segment = int(scaled_pct)
-        f = scaled_pct - segment  # Fractional part within the segment
-        
-        if segment >= 4:  # Edge case cap at 1.0
-            return pygame.Color(255, 0, 0)
-            
-        if segment == 0:    # Blue to Cyan (0, 0, 255) -> (0, 255, 255)
-            r = 0
-            g = int(255 * f)
-            b = 255
-        elif segment == 1:  # Cyan to Green (0, 255, 255) -> (0, 255, 0)
-            r = 0
-            g = 255
-            b = int(255 * (1.0 - f))
-        elif segment == 2:  # Green to Yellow (0, 255, 0) -> (255, 255, 0)
-            r = int(255 * f)
-            g = 255
-            b = 0
-        else:               # Yellow to Red (255, 255, 0) -> (255, 0, 0)
-            r = 255
-            g = int(255 * (1.0 - f))
-            b = 0
-
-        return pygame.Color(r,g,b)
-
-
-    def _height_overlay(self, image, elevation, sharpness=1.5):
-        # Tinting is slow, so each (image, elevation) pair is only tinted once.
-        elevation = max(config.MIN_ELEVATION, min(config.MAX_ELEVATION, elevation))
-        norm_elv =  round((elevation - config.MIN_ELEVATION) / (config.MAX_ELEVATION - config.MIN_ELEVATION),3)
-        key = (id(image), norm_elv)
-        if key not in self._tint_cache:
-            self._tint_cache[key] = self._tint_img(image, norm_elv, sharpness)
-        return self._tint_cache[key]
-
-    def _probability_overlay(self, image, prob, sharpness=1.5):
-            # Tinting is slow, so each (image, elevation) pair is only tinted once.
-            prob =  round(prob / self.p_max,3)
-            key = (id(image), prob)
-            if key not in self._tint_cache:
-                self._tint_cache[key] = self._tint_img(image, prob, sharpness)
-            return self._tint_cache[key]
-
-    def _tint_img(self, image, elevation, sharpness):
-        tinted_image = image.copy()
-        # filter_color = pygame.Color(0, 0, 255,intensity)
-        # if elevation >= 40:
-        #     filter_color = pygame.Color(255,0,0,intensity)
-        # elif elevation >= 30:
-        #     filter_color = pygame.Color(255,145,0,intensity)
-        # elif elevation >= 10:
-        #     filter_color = pygame.Color(255,255,0,intensity)
-        # elif elevation >= -10:
-        #     filter_color = pygame.Color(0,255,0,intensity)
-        filter_color = self._get_elevation_color(elevation,sharpness)
-    # 2. Create the color tint layer and set its alpha (transparency)
-        ratio = 0.3
-        filter_color[0] = int(filter_color[0] + (255 - filter_color[0]) * ratio)
-        filter_color[1] = int(filter_color[1] + (255 - filter_color[1]) * ratio)
-        filter_color[2] = int(filter_color[2] + (255 - filter_color[2]) * ratio)
-        
-        tinted_image.fill(filter_color, special_flags=pygame.BLEND_RGBA_MULT)
-    
-        
-        return tinted_image
-
-    def _draw_terrain_cached(self, terrain):
-        """Draw the map one time and reuse it. Draw it again only when something changes."""
-        # The key changes when you press Space for a new map
-        # It also changes when you press 1 or 2 to change the look
-        key = (id(terrain), id(terrain.terrain), id(terrain.elevation),
-               self.view_modes[0], self.view_modes[1],self.view_modes[4])
-        if key != self._terrain_cache_key:
-            cache = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
-            cache.blit(self.background, (0, 0))
-            self._draw_terrain(terrain, cache, use_lift=False)
-            self._terrain_cache = cache
-            self._terrain_cache_key = key
-
-        old_clip = self.screen.get_clip()
-        
-        self.screen.set_clip(None)
-        self.screen.blit(self._terrain_cache, (0, 0))
-
-        # A tile goes up when the mouse is on it
-        # The saved picture does not have that so we draw that column again
-        # We also draw the column on the left because big mountains are two tiles wide
-        for x in self.lifted_columns:
-            strip = pygame.Rect(self.map_x_offset + x * self.tile_w, 0, self.tile_w, self.screen.get_height())
-            self.screen.set_clip(strip)
-            self.screen.blit(self.background, strip.topleft, strip)
-            self._draw_terrain(terrain, self.screen, use_lift=True, columns=(x - 1, x))
-        self.screen.set_clip(old_clip)
-
-    def _draw_terrain(self, terrain, surface, use_lift=True, columns=None):
-        cols = range(terrain.width) if columns is None else [c for c in columns if 0 <= c < terrain.width]
-        prob = self.probabilty_map is not None
-        codes = {TREE:self.tree,MOUNTAIN:self.mountain,MOUNTAIN_TOP:self.mountain_top,EMPTY:self.base,SAND:self.sand,WATER:self.water}
-        for y in range(terrain.height):
-            for x in cols:
-                code = terrain.terrain[y][x]
-                left = self.map_x_offset + x * self.tile_w
-                top = self.tile_top((x, y), terrain, use_lift)
-                img = codes[code]
-                if self.view_modes[0]:
-                    img = self._height_overlay(img, terrain.elevation[y][x])
-                if self.view_modes[4]:
-                    if prob:
-                        img = self._probability_overlay(img, self.probabilty_map[y][x])
-                surface.blit(img, (left, top))
-
-                # if code == TREE:
-                #     surface.blit(self._height_overlaw(self.tree, terrain.elevation[y][x])
-                #             if self.view_modes[0] else self.tree, (left, top))
-                # elif code == MOUNTAIN:
-                #         surface.blit(self._height_overlaw(self.mountain, terrain.elevation[y][x])
-                #                         if self.view_modes[0] else self.mountain, (left, top))
-                # elif code == BIG_MOUNTAIN:
-                #     surface.blit(self.big_mountain, (left, top - self.tile_h / 4))
-                # elif code == BIG_MOUNTAIN_PART:
-                #     pass   # covered by the BIG_MOUNTAIN image
-                # elif code == WATER:
-                #     surface.blit(self._height_overlaw(self.water, terrain.elevation[y][x])
-                #                     if self.view_modes[0] else self.water, (left, top))
-                # elif code == SAND:
-                #     surface.blit(self._height_overlaw(self.sand, terrain.elevation[y][x])
-                #                     if self.view_modes[0] else self.sand, (left, top))
-                # else:
-                #     surface.blit(self._height_overlaw(self.base, terrain.elevation[y][x])
-                #                     if self.view_modes[0] else self.base, (left, top))
-                
-                # if terrain.contours[y][x]:
-                #     mid = top + self.row_h / 2
-                #     pygame.draw.line(surface, CONTOUR_COLOR,
-                #                      (left, mid), (left + self.tile_w, mid), 2)
+        (sx, sy), (ex, ey) = selecting, select_end
+        sx, ex = sorted((sx, ex))
+        sy, ey = sorted((sy, ey))
+        self._fill_tiles([(x, y) for x in range(sx, ex + 1) for y in range(sy, ey + 1)],
+                         SELECT_COLOR, outline=False)
+        box = self.tile_rect((sx, sy)).union(self.tile_rect((ex, ey)))
+        pygame.draw.rect(self.screen, WHITE, box.inflate(2 * self.line_w, 2 * self.line_w), self.line_w)
+        pygame.draw.rect(self.screen, SELECT_COLOR, box, 2 * self.line_w)
 
     def _draw_smooth_fov(self, sim, terrain):
         """
@@ -409,108 +400,110 @@ class Renderer:
                 self.cone_alpha.pop(cell, None)
                 continue
             self.cone_alpha[cell] = alpha
-            x, y = cell
-            shade = self.fov_shades[round(alpha * top_level)]
-            self.screen.blit(shade, (self.map_x_offset + x * self.tile_w, (self.row_h*0.5)+self.tile_top(cell, terrain)))
+            self.screen.blit(self.fov_shades[round(alpha * top_level)], self.tile_rect(cell))
 
-    def _draw_fov(self, cells, terrain):
-        """Shade the tiles in the drone's current view cone."""
-        if not cells:
+    def _draw_route(self, sim):
+        """The drone's planned A* route, Google Maps style: blue with a light edge, ending in a pin."""
+        route = sim.drone.route
+        if route is None or not route.path:
             return
+        points = [self.tile_center(sim.drone_draw_pos())]
+        points += [self.tile_center(cell) for cell in route.path[1:]]
 
-        for (x, y) in cells:
-            self.screen.blit(self.fov_tile, (self.map_x_offset + x * self.tile_w, self.tile_top((x, y), terrain)))
+        # Round off only the ends and the turns; straight runs need no joints.
+        turns = [points[0], points[-1]]
+        for a, b, c in zip(points, points[1:], points[2:]):
+            if (b[0] - a[0]) * (c[1] - b[1]) != (b[1] - a[1]) * (c[0] - b[0]):
+                turns.append(b)
+        casing = self.route_w + 2 * self.line_w
+        for color, width in ((ROUTE_CASING, casing), (ROUTE_COLOR, self.route_w)):
+            if len(points) > 1:
+                pygame.draw.lines(self.screen, color, False, points, width)
+            for point in turns:
+                pygame.draw.circle(self.screen, color, point, (width - 1) / 2)
+        self._draw_pin(self.tile_center(route.goal))
 
-    def _draw_blank_tile(self, cells, terrain,color):
-        """Shade tiles with a see-through color, lined up with the FOV and clicks."""
-        if not cells:
-            return
-        t = self.empty
-        t.fill(color)
-        for (x, y) in cells:
-            self.screen.blit(t, (self.map_x_offset + x * self.tile_w, (self.row_h*0.5)+self.tile_top((x, y), terrain)))
+    def _draw_pin(self, point: tuple):
+        """Red map pin whose tip sits on point."""
+        x, y = point
+        r = max(4.0, self.tile_w * 0.45)
+        head = (x, y - 2.2 * r)
+        shadow = pygame.Rect(0, 0, round(r * 1.4), round(r * 0.6))
+        shadow.center = (round(x), round(y))
+        pygame.draw.ellipse(self.screen, (0, 0, 0), shadow)
+        pygame.draw.polygon(self.screen, GOOGLE_RED, [(x - r * 0.8, head[1] + r * 0.55),
+                                                      (x + r * 0.8, head[1] + r * 0.55), (x, y)])
+        aa_circle(self.screen, GOOGLE_RED, head, r)
+        aa_circle(self.screen, PIN_DOT, head, r * 0.38)
 
-    def _draw_objects(self, mission, terrain):
+    def _draw_objects(self, mission):
         """
         Draw objects by what the drone knows about them:
-          not seen yet  -> faint outline (only if SHOW_HIDDEN_OBJECTS)
-          seen, unclear -> yellow
-          identified    -> its own color
+          not seen yet  -> faint "?" (only with "Show hidden" on)
+          seen, unclear -> solid "?"
+          identified    -> its own picture
+        Each stands on a small shadow so it reads on any ground.
         """
         for pos, obj_type in mission.objects.items():
-            center = self.tile_center(pos, terrain)
             known = mission.known.get(pos)
-
             if known is None:
-                if self.show_hidden_objects:
-                    self.screen.blit(self.question_tp, (center[0] - self.question_tp.get_width() // 2, center[1] - self.question_tp.get_height()))
+                if not self.show_hidden_objects:
+                    continue
+                image = self.question_tp
             elif known == "UNKNOWN":
-                self.screen.blit(self.question_op, (center[0] - self.question_op.get_width() // 2, center[1] - self.question_op.get_height()))
+                image = self.question_op
             else:
-                self.screen.blit(self.obj_images[obj_type], (center[0] - self.obj_images[obj_type].get_width() // 2, center[1] - self.obj_images[obj_type].get_height() // 2))
+                image = self.obj_images[obj_type]
 
-    def _draw_drone(self, sim, terrain):
-        """Draw the drone between two tiles, turned to face its heading."""
-        start, end, t = sim.drone_visual()
-        x = start[0] + (end[0] - start[0]) * t
-        top = self.tile_top(start, terrain) + (self.tile_top(end, terrain) - self.tile_top(start, terrain)) * t
-        center = (self.map_x_offset + (x + 0.5) * self.tile_w, top + self.row_h / 2)   # middle of the tile
+            cx, cy = self.tile_center(pos)
+            self.screen.blit(self.icon_shadow, (cx - self.icon_shadow.get_width() / 2,
+                                                cy - self.icon_shadow.get_height() / 2 + self.tile_h * 0.3))
+            # Standing on the tile: the bottom of the picture sits near the tile's bottom edge.
+            self.screen.blit(image, (cx - image.get_width() / 2,
+                                     cy + self.tile_h * 0.4 - image.get_height()))
 
-        image = self._rotated_drone(sim.drone.angle)
+    def _draw_drone(self, sim):
+        """
+        Draw the drone turned to face its heading, with a heading marker. Its shadow
+        falls farther away the higher the drone is above the ground.
+        """
+        center = self.tile_center(sim.drone_draw_pos())
+        image, shadow = self._rotated_drone(sim.drone.angle)
+        height = sim.drone.height_above_ground / config.CRUISE_HEIGHT
+        reach = max(0.5, min(height, 3.0)) * self.tile_w / satellite.REFERENCE_TILE_PX
+        self.screen.blit(shadow, (center[0] - shadow.get_width() / 2 + SHADOW_OFFSET[0] * reach,
+                                  center[1] - shadow.get_height() / 2 + SHADOW_OFFSET[1] * reach))
         self.screen.blit(image, (center[0] - image.get_width() / 2, center[1] - image.get_height() / 2))
         self._draw_heading_marker(center, sim.drone.angle)
 
-    def _rotated_drone(self, angle: float) -> pygame.Surface:
+    def _rotated_drone(self, angle: float) -> tuple:
         """
-        The drone image turned to face angle (degrees, counterclockwise from east).
-        Rotations are rounded to ROTATION_STEP and cached, so each angle is only
-        rotated once instead of every frame.
+        The drone image turned to face angle (degrees, counterclockwise from east),
+        and a dark see-through copy of it for its shadow. Rotations are rounded to
+        ROTATION_STEP and cached, so each angle is only rotated once.
         """
         key = int(round(angle / ROTATION_STEP)) * ROTATION_STEP % 360
         if key not in self.rotated_drones:
-            self.rotated_drones[key] = pygame.transform.rotate(self.drone, key - DRONE_IMAGE_FACING)
+            image = pygame.transform.rotate(self.drone, key - DRONE_IMAGE_FACING)
+            shadow = image.copy()
+            shadow.fill((0, 0, 0), special_flags=pygame.BLEND_RGB_MULT)
+            shadow.fill((255, 255, 255, SHADOW_ALPHA), special_flags=pygame.BLEND_RGBA_MULT)
+            self.rotated_drones[key] = (image, shadow)
         return self.rotated_drones[key]
 
     def _draw_heading_marker(self, center: tuple, angle: float):
         """
-        Small triangle orbiting the drone, pointing the way it faces.
+        Small triangle just outside the drone, pointing the way it faces.
         The drone image looks almost the same from every side, so the marker
         makes the direction clear.
         """
         a = math.radians(angle)
         dx, dy = math.cos(a), -math.sin(a)          # screen y grows downward
-        # Distance from the drone's center to its front edge: half the image's
-        # width if it faces east/west as drawn, half its height if north/south.
-        if DRONE_IMAGE_FACING % 180 == 0:
-            front = self.drone.get_width() / 2
-        else:
-            front = self.drone.get_height() / 2
-        rx = ry = front + 2   # just in front of the drone
-        tip = (center[0] + dx * (rx + 3), center[1] + dy * (ry + 3))
-        base = (center[0] + dx * (rx - 2), center[1] + dy * (ry - 2))
-        half = max(2.0, self.tile_w * 0.18)
-        side = (-dy * half, dx * half)              # perpendicular to the direction
-        points = [tip,
-                  (base[0] + side[0], base[1] + side[1]),
-                  (base[0] - side[0], base[1] - side[1])]
-        pygame.draw.polygon(self.screen, HEADING_COLOR, points)
-
-    def _draw_status(self, curr_state: str, curr_location: str, percent_map_searched: str, speed: str):
-        self.screen.blit(self.font.render(curr_state, True, TEXT_COLOR), (40, 40))
-        self.screen.blit(self.font.render(curr_location, True, TEXT_COLOR), (40, 60))
-        self.screen.blit(self.font.render(percent_map_searched, True, TEXT_COLOR), (40, 80))
-        self.screen.blit(self.font.render(speed, True, TEXT_COLOR), (40, 100))
-        self.screen.blit(self.font.render(f"FPS: {self.fps:.0f}", True, TEXT_COLOR), (40, 120))
-
-    def _draw_buttons(self, paused: bool):
-        self.screen.blit(self.debug, (50, 150))
-        self.screen.blit(self.resume if paused else self.pause, (50, 150 + self.button_dimensions[1] + self.button_vgap))
-        self.screen.blit(self.reset, (50, 150 + (self.button_dimensions[1] + self.button_vgap) * 2))
-
-    def _draw_sidebar(self):
-        self.screen.blit(self.sidebar, (25, 25))
-        # pygame.draw.rect(self.screen, (0, 0, 0), pygame.Rect(25, 25, 200, self.screen.get_height() - self.button_dimensions[1]))
-        # pygame.draw.rect(self.screen, (165, 225, 190), pygame.Rect(35, 35, 180, self.screen.get_height() - self.button_dimensions[1] - 20))
-        
-    def toggle_debug(self):
-        self.show_hidden_objects = not (self.show_hidden_objects)
+        r = self.drone_radius + 2
+        size = max(3.0, self.tile_w * 0.25)
+        tip = (center[0] + dx * (r + size), center[1] + dy * (r + size))
+        base = (center[0] + dx * r, center[1] + dy * r)
+        side = (-dy * size * 0.75, dx * size * 0.75)    # perpendicular to the direction
+        points = [tip, (base[0] + side[0], base[1] + side[1]), (base[0] - side[0], base[1] - side[1])]
+        pygame.draw.polygon(self.screen, GOOGLE_BLUE, points)
+        pygame.draw.polygon(self.screen, WHITE, points, self.line_w)

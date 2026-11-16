@@ -1,11 +1,20 @@
+import pytest
+
+import config
+import world
 from simulation import Simulation
-from target_identifier import EMPTY, TREE, MOUNTAIN, WATER, SAND, get_fov_cells
+from target_identifier import EMPTY, TREE, MOUNTAIN, MOUNTAIN_TOP, WATER, SAND, get_fov_cells
 from world import TerrainMap
 
 
-def make_sim(terrain=None, objects=None, width=7, height=7, speed=2.0):
-    """Simulation on a fixed map, with no console output."""
-    sim = Simulation(width, height, speed=speed, seed=0, log=lambda *_: None)
+def make_sim(terrain=None, objects=None, width=7, height=7, speed=2.0, acceleration=None):
+    """
+    Simulation on a fixed map, with no console output. By default the drone is at
+    full speed instantly, so mission tests can time flights exactly; tests about
+    speeding up and braking pass an acceleration.
+    """
+    sim = Simulation(width, height, speed=speed, seed=0, log=lambda *_: None,
+                     acceleration=acceleration)
     sim.terrain.terrain = terrain or [[EMPTY] * width for _ in range(height)]
     sim.new_mission(objects if objects is not None else {})
     return sim
@@ -102,6 +111,9 @@ def test_regenerate_starts_a_new_mission():
     sim.send_drone((6, 6))
     old_mission = sim.mission
     sim.regenerate()
+    assert sim.mission is None                   # waits for the operator's last known position
+    sim.update(1.0)                              # safe to call while waiting
+    sim.post_lkp_setup((3, 3))
     assert sim.mission is not old_mission
     assert sim.mission.operator_target is None   # old destination dropped
     assert sim.terrain.terrain[0][0] == EMPTY
@@ -109,7 +121,7 @@ def test_regenerate_starts_a_new_mission():
 
 def test_randomize_only_uses_terrain_codes():
     terrain = TerrainMap(20, 16, seed=1)
-    allowed = {EMPTY, TREE, MOUNTAIN, WATER, SAND}
+    allowed = {EMPTY, TREE, MOUNTAIN, MOUNTAIN_TOP, WATER, SAND}
     assert all(code in allowed for row in terrain.terrain for code in row)
     assert len(terrain.contours) == 16 and len(terrain.contours[0]) == 20
 
@@ -164,6 +176,7 @@ def test_no_object_is_investigated_twice(monkeypatch):
     for seed in range(10):
         rng = random.Random(seed)
         sim = Simulation(20, 16, seed=seed, log=lambda *_: None)
+        sim.post_lkp_setup((10, 8))
         for frame in range(3000):
             if frame % 150 == 75:                      # operator clicks mid-search
                 sim.push_target([(rng.randrange(20), rng.randrange(16))])
@@ -295,44 +308,137 @@ def test_drone_does_not_turn_without_updates():
 
 # --- Speeding up and slowing down ---
 
+ACCEL = 3.0   # tiles per second per second
+
+
+def speeds_during_flight(sim, dt=1 / 64, limit=10.0):
+    """Drone speed each frame until it stops flying."""
+    speeds = []
+    for _ in range(round(limit / dt)):
+        sim.update(dt)
+        speeds.append(sim.drone.speed)
+        if not sim.drone.moving:
+            break
+    return speeds
+
+
 def test_drone_speeds_up_from_rest():
-    sim = make_sim()
-    sim.send_drone((4, 0))
-    run_for(sim, 0.25)                         # half of the first step
-    _, _, t = sim.drone_visual()
-    assert 0 < t < 0.5                         # behind a constant-speed drone
+    sim = make_sim(acceleration=ACCEL)
+    sim.send_drone((6, 0))
+    run_for(sim, 0.25)
+    assert sim.drone.speed == pytest.approx(ACCEL * 0.25, abs=0.05)   # still building speed
+    run_for(sim, 1.0)
+    assert sim.drone.speed == 2.0                                     # cruising
 
 
-def test_drone_slows_down_at_operator_destination():
-    sim = make_sim()
-    sim.send_drone((2, 0))
-    run_for(sim, 0.5)                          # first step done (2 tiles/s)
-    run_for(sim, 0.25)                         # half of the last step
-    start, end, t = sim.drone_visual()
-    assert end == (2, 0)
-    assert 0.5 < t < 1                         # braking: ahead of constant speed, not past the tile
+def test_drone_brakes_to_a_stop_at_operator_destination():
+    sim = make_sim(acceleration=ACCEL)
+    sim.send_drone((5, 0))
+    speeds = speeds_during_flight(sim)
+    assert sim.drone.pos == (5, 0)
+    assert max(speeds) == 2.0
+    assert speeds[-2] < 0.6                    # nearly stopped just before arriving
+    assert sim.drone.speed == 0.0
 
 
-def test_middle_steps_move_at_constant_speed():
-    sim = make_sim()
-    sim.send_drone((4, 0))
-    run_for(sim, 0.5)                          # first step done
-    run_for(sim, 0.25)                         # half of a middle step
-    _, _, t = sim.drone_visual()
-    assert t == 0.5
+def test_middle_of_a_long_flight_is_at_cruise_speed():
+    sim = make_sim(acceleration=ACCEL)
+    sim.send_drone((6, 0))
+    run_for(sim, 1.5)                          # sped up, not yet braking
+    assert sim.drone.speed == 2.0
+
+
+def test_speed_never_jumps():
+    sim = make_sim(acceleration=ACCEL)
+    sim.send_drone((6, 6))
+    speeds = [0.0] + speeds_during_flight(sim)
+    jumps = [abs(b - a) for a, b in zip(speeds, speeds[1:-1])]   # last frame: landed, speed 0
+    assert max(jumps) <= ACCEL / 64 * 1.5
+
+
+def test_short_hop_never_reaches_cruise_speed():
+    sim = make_sim(acceleration=ACCEL)
+    sim.send_drone((1, 0))                     # too short to speed up all the way
+    assert max(speeds_during_flight(sim)) < 2.0
+    assert sim.drone.pos == (1, 0)
 
 
 def test_drawn_drone_never_passes_its_destination():
-    sim = make_sim()
+    sim = make_sim(acceleration=ACCEL)
     sim.send_drone((3, 0))
     xs = []
-    for _ in range(200):
+    for _ in range(400):
         sim.update(1 / 64)
         xs.append(sim.drone_draw_pos()[0])
         if not sim.drone.moving and sim.drone.pos == (3, 0):
             break
     assert xs == sorted(xs)                    # never moves backward
     assert max(xs) <= 3                        # never overshoots
+
+
+def test_paused_drone_shows_no_speed():
+    sim = make_sim(acceleration=ACCEL)
+    sim.send_drone((6, 0))
+    run_for(sim, 1.0)
+    sim.paused = True
+    assert sim.status()[3] == "Speed: 0.0 tiles/s"
+
+
+# --- Altitude ---
+
+def hill_sim():
+    """Flat ground at lake level, with a hill in the middle column."""
+    sim = make_sim(acceleration=ACCEL)
+    low = config.MIN_ELEVATION + world.WATER_LEVEL * (config.MAX_ELEVATION - config.MIN_ELEVATION)
+    sim.terrain.elevation = [[low] * 7 for _ in range(7)]
+    for y in range(7):
+        sim.terrain.elevation[y][3] = low + 30            # 300 m tall ridge
+    sim.new_mission({})
+    return sim
+
+
+def test_drone_cruises_above_the_ground():
+    sim = hill_sim()
+    assert sim.drone.ground == 0
+    assert sim.drone.altitude == config.CRUISE_HEIGHT       # ridge is more than 2 tiles away
+    assert sim.status()[4] == f"Altitude: {config.CRUISE_HEIGHT} m"
+
+
+def test_drone_climbs_before_a_ridge_and_comes_back_down():
+    sim = hill_sim()
+    sim.coverage_done = True                    # hover at the destination instead of exploring
+    sim.send_drone((6, 0))
+    altitudes, grounds = [], []
+    for _ in range(64 * 8):
+        sim.update(1 / 64)
+        altitudes.append(sim.drone.altitude)
+        grounds.append(sim.drone.ground)
+    reach_ridge = next(i for i, g in enumerate(grounds) if g > 0)
+    assert altitudes[reach_ridge] > 200                      # already climbing before the ridge
+    assert max(altitudes) > 300                              # over the top
+    assert sim.drone.pos == (6, 0)
+    assert altitudes[-1] == pytest.approx(config.CRUISE_HEIGHT, abs=1)   # back down past it
+
+
+def test_altitude_changes_smoothly_on_real_terrain():
+    for seed in range(3):
+        sim = Simulation(50, 40, seed=seed, log=lambda *_: None)
+        sim.post_lkp_setup((25, 20))
+        altitudes = []
+        for _ in range(64 * 20):
+            sim.update(1 / 64)
+            altitudes.append(sim.drone.altitude)
+            assert sim.drone.height_above_ground >= config.MIN_CLEARANCE - 1e-6
+        jumps = [abs(b - a) for a, b in zip(altitudes, altitudes[1:])]
+        assert max(jumps) < 8                                # metres per frame: no snapping
+
+
+def test_drone_keeps_its_clearance_on_steep_ground():
+    sim = hill_sim()
+    sim.send_drone((6, 0))
+    for _ in range(64 * 8):
+        sim.update(1 / 64)
+        assert sim.drone.height_above_ground >= config.MIN_CLEARANCE - 1e-6
 
 
 def test_scanning_timing_unchanged_by_easing():
@@ -508,3 +614,43 @@ def test_queued_clicks_are_visited_before_investigations():
     run_for(sim, 1.5)                           # (2, 0) reached
     assert sim.mission.current_poi is None
     assert sim.current_target in ((6, 0), (4, 0))
+
+# --- Start tile and object placement ---
+
+def test_walled_in_start_gets_a_pass_to_open_ground():
+    terrain = TerrainMap(8, 8, seed=0)
+    terrain.terrain = [[EMPTY] * 8 for _ in range(8)]
+    for x, y in [(1, 0), (1, 1), (0, 1)]:          # wall in the corner
+        terrain.terrain[y][x] = MOUNTAIN
+    terrain.open_start((0, 0))
+    assert len(terrain.reachable_from((0, 0))) == 62   # one mountain cleared, two left
+    assert sum(row.count(MOUNTAIN) for row in terrain.terrain) == 2
+
+
+def test_deliberate_wall_is_kept_when_start_has_room():
+    terrain = TerrainMap(7, 7, seed=0)
+    terrain.terrain = [[EMPTY] * 7 for _ in range(7)]
+    for y in range(7):
+        terrain.terrain[y][3] = MOUNTAIN
+    terrain.open_start((0, 0))
+    assert all(terrain.terrain[y][3] == MOUNTAIN for y in range(7))
+
+
+def test_person_is_always_placed_where_the_drone_can_reach():
+    for seed in range(10):
+        sim = Simulation(50, 40, seed=seed, log=lambda *_: None)
+        sim.post_lkp_setup((25, 20))
+        reachable = sim.terrain.reachable_from(sim.drone.pos)
+        assert len(reachable) > 500
+        assert all(pos in reachable for pos in sim.mission.objects)
+
+
+def test_simulation_waits_safely_for_last_known_position():
+    sim = Simulation(10, 8, seed=0, log=lambda *_: None)
+    assert sim.mission is None
+    sim.update(1.0)
+    sim.push_target([(3, 3)])
+    sim.search_box((0, 0), (2, 2))
+    sim.reset_drone_pos()
+    sim.post_lkp_setup((5, 4))
+    assert sim.mission is not None
