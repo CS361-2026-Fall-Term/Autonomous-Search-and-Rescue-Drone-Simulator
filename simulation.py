@@ -9,15 +9,22 @@ input and dt each frame, then draws its state with renderer.py.
 import math
 import random
 
+from battery import Battery, routes_home
 from config import (MAP_WIDTH, MAP_HEIGHT, DRONE_SPEED, DRONE_ACCELERATION, DRONE_SENSOR_RADIUS,
-                    TURN_SPEED, REST_TIME, EQUAL_SPEED_ALL_DIRECTIONS,
-                    CRUISE_HEIGHT, ALTITUDE_SMOOTHING, MIN_CLEARANCE)
+                    TURN_SPEED, TURN_SMOOTHING, LOOK_AHEAD, REST_TIME, EQUAL_SPEED_ALL_DIRECTIONS,
+                    CRUISE_HEIGHT, ALTITUDE_SMOOTHING, MIN_CLEARANCE, BATTERY_CAPACITY)
 from mission import Mission
-from motion import lerp_point, HEADING_ANGLES, turn_toward
+from motion import lerp_point, HEADING_ANGLES, ease_angle, look_ahead_angle
 from probability import build_probability_map
 from rover import Rover, SUCCESS, STUCK
 from target_identifier import place_objects
 from world import TerrainMap
+
+# How a mission ended (Simulation.outcome). None while the mission is still running.
+OUTCOME_FOUND = "found"                         # person identified
+OUTCOME_LOW_BATTERY = "low_battery"             # flew home and landed before the battery ran out
+OUTCOME_BATTERY_DEPLETED = "battery_depleted"   # battery ran out in the air
+BATTERY_OUTCOMES = (OUTCOME_LOW_BATTERY, OUTCOME_BATTERY_DEPLETED)
 
 
 def box_tiles(corner_a: tuple, corner_b: tuple, start_near: tuple = None) -> list:
@@ -70,7 +77,8 @@ class Drone:
 class Simulation:
     def __init__(self, width: int = MAP_WIDTH, height: int = MAP_HEIGHT,
                  start: tuple = (0, 0), speed: float = DRONE_SPEED,
-                 seed=None, log=print, acceleration: float = DRONE_ACCELERATION):
+                 seed=None, log=print, acceleration: float = DRONE_ACCELERATION,
+                 battery_capacity: float = BATTERY_CAPACITY):
         """
         Args:
             width, height: Map size in tiles.
@@ -78,6 +86,7 @@ class Simulation:
             speed: Drone cruising speed in tiles per second.
             acceleration: Tiles per second per second for speeding up and braking
                 (None: full speed instantly).
+            battery_capacity: Seconds the drone can hover on a full charge.
             seed: Optional seed so the same map and objects can be reproduced.
             log: Function used for event messages (print by default).
         """
@@ -97,6 +106,12 @@ class Simulation:
         self.grid = None
         self.mission = None
         self.probability_map = None
+        self.battery_capacity = battery_capacity
+        self.battery = Battery(battery_capacity)
+        self.home_routes = {}        # tile -> (distance home in tiles, metres climbed on the way)
+        self.returning_home = False  # low battery: flying back to the start tile
+        self.landed = False          # person found, then the drone flew home and landed
+        self.outcome = None          # how the mission ended (OUTCOME_*), None while running     # how the mission ended (OUTCOME_*), None while running
     # --- Mission setup ---
 
     def new_mission(self, objects: dict = None):
@@ -115,6 +130,13 @@ class Simulation:
         self.unreachable = set()   # tiles autonomous search could not reach
 
         self.grid = self.terrain.to_nav_grid()
+        self.battery = Battery(self.battery_capacity)   # every mission starts fully charged
+        self.returning_home = False
+        self.landed = False
+        self.outcome = None
+        self.home_routes = routes_home(
+            self.grid, self.start, math.sqrt(2) if EQUAL_SPEED_ALL_DIRECTIONS else 1.0,
+            altitude=self.terrain.clearance_altitude)
         self.probability_map = build_probability_map(self.terrain.terrain, self.terrain.elevation,self.lkp)
         if objects is None:
             # Only where the drone can get to, or the person could never be found.
@@ -156,7 +178,7 @@ class Simulation:
         starting from the corner nearest the drone. Tiles the drone's camera has
         already covered are skipped, now and while the box is being searched.
         """
-        if self.mission is None:   # still waiting for the last known position
+        if self.mission is None or not self._accepting_orders():
             return
         tiles = box_tiles(corner_a, corner_b, self.drone.pos)
         self.area_tiles.update(tiles)
@@ -194,7 +216,7 @@ class Simulation:
         order, then the interrupted target, then the rest of the backlog.
         """
         tiles = [t for t in tiles if t is not None]
-        if not tiles or self.mission is None:
+        if not tiles or self.mission is None or not self._accepting_orders():
             return
         interrupted = [self.current_target] if self.current_target is not None else []
         self.targets = tiles[1:] + interrupted + self.targets
@@ -274,10 +296,82 @@ class Simulation:
         """Advance the simulation by dt seconds."""
         if self.mission is None:   # still waiting for the last known position
             return
+        if self.outcome in BATTERY_OUTCOMES or self.landed:   # landed or went down: nothing moves
+            return
+        altitude_before = self.drone.altitude
         self._update_route(dt)
         self._turn(dt)
         self._track_rest(dt)
         self._update_altitude(dt)
+        self._update_battery(dt, self.drone.altitude - altitude_before)
+
+    # --- Battery ---
+
+    @property
+    def mission_over(self) -> bool:
+        return self.outcome is not None
+
+    def tiles_home(self) -> float:
+        """Flying distance in tiles from the drone's tile back to the start tile."""
+        return self.home_routes.get(self.drone.pos, (0.0, 0.0))[0]
+
+    def climb_home(self) -> float:
+        """Metres the drone has to climb on its way back to the start tile."""
+        return self.home_routes.get(self.drone.pos, (0.0, 0.0))[1]
+
+    def _update_battery(self, dt: float, climb: float):
+        """Drain the battery, and fly home once the charge left is only just enough."""
+        if self.outcome in BATTERY_OUTCOMES or self.landed or dt <= 0:
+            return   # on the ground: nothing to drain (it keeps draining after the person is found)
+        self.battery.drain(dt, self.drone.speed / self.speed, climb)
+        if self.battery.empty:
+            self.end_mission(OUTCOME_BATTERY_DEPLETED,
+                             f"Battery empty: the drone went down at {self.drone.pos}.")
+        elif not self.returning_home and self.battery.must_return(
+                self.tiles_home(), self.climb_home(), self.speed):
+            self._return_home()
+
+    def _return_home(self):
+        """Low battery: drop the search and fly straight back to the start tile."""
+        self.returning_home = True
+        self.log(f"Low battery ({self.battery.percent:.0f}%): returning home.")
+        self.clear_targets()
+        if self.outcome is None:   # still searching: stop the search on the way home
+            self.mission.interrupt()
+            self.mission.operator_go(self.start)   # the mission queues new unknowns instead of chasing them
+        if self.drone.pos == self.start:
+            self._land_home()
+        elif not self._fly_to(self.start, stops_there=True):
+            self.log("Can't find a way home.")
+
+    def end_mission(self, outcome: str, message: str):
+        """
+        The mission is over: record how it ended (an OUTCOME_* value) and stop the drone.
+        Other end conditions (e.g. a time limit) can call this with their own outcome.
+        """
+        self.outcome = outcome
+        self.returning_home = False
+        self.drone.route = None
+        self.drone.speed = 0.0
+        self.clear_targets()
+        self.log(message)
+
+    def _land_home(self):
+        """Back at the start tile on a low battery: land."""
+        if self.outcome == OUTCOME_FOUND:   # person already found: just park the drone, it's still a success
+            self.returning_home = False
+            self.landed = True
+            self.drone.route = None
+            self.drone.speed = 0.0
+            self.log("Landed at home after finding the person.")
+        else:
+            self.end_mission(OUTCOME_LOW_BATTERY, "Landed at home with a low battery.")
+
+    def _accepting_orders(self) -> bool:
+        if self.returning_home or self.landed or self.outcome in BATTERY_OUTCOMES:
+            self.log("Not accepting new targets: the drone is returning home or has landed.")
+            return False
+        return True
 
     def _track_rest(self, dt: float):
         """A drone hovering for REST_TIME has stopped, so its next flight starts from 0."""
@@ -307,9 +401,24 @@ class Simulation:
         drone.altitude = max(drone.altitude, drone.ground + MIN_CLEARANCE)
 
     def _turn(self, dt: float):
-        """Turn the drawn drone toward the mission's heading at TURN_SPEED."""
-        target = HEADING_ANGLES[self.mission.heading]
-        self.drone.angle = turn_toward(self.drone.angle, target, TURN_SPEED * dt)
+        """
+        Turn the drawn drone (and its view cone) toward where it is about to fly:
+        LOOK_AHEAD tiles along its route, so it turns into corners as they come.
+        Hovering, it faces the mission's heading, so the drawn cone matches the scan.
+        Drawing only: scanning still uses the mission's heading.
+        """
+        self.drone.angle = ease_angle(self.drone.angle, self._view_target(), dt,
+                                      TURN_SMOOTHING, TURN_SPEED)
+
+    def _view_target(self) -> float:
+        """Angle the drone should face this frame."""
+        route = self.drone.route
+        if route is not None and route.next_cell is not None:
+            points = [self.drone_draw_pos()] + list(route.path[1:5])
+            angle = look_ahead_angle(points, LOOK_AHEAD)
+            if angle is not None:
+                return angle
+        return HEADING_ANGLES[self.mission.heading]
 
     def _update_route(self, dt: float):
         """Move the drone along its route and react to each cell it enters."""
@@ -333,13 +442,18 @@ class Simulation:
             # Braked to a stop, or still at speed for the next leg (exploring).
             self.drone.speed = 0.0 if route.brake_at_goal else route.velocity
             self.log(f"Arrived at {route.goal}. Steps: {len(route.history)}  Replans: {route.replans}")
-            if not self._continue_operator_queue():
+            if self.returning_home and self.drone.pos == self.start:
+                self._land_home()
+            elif not self._continue_operator_queue():
                 self._handle_action(self.mission.on_arrival(self.drone.pos))
         elif route.state == STUCK:
             self.drone.route = None
             self.drone.speed = 0.0
             self.log(f"Drone got stuck on the way to {route.goal}.")
-            self._handle_action(self._route_failed())
+            if self.returning_home:
+                self._fly_to(self.start, stops_there=True)   # keep trying to get home
+            else:
+                self._handle_action(self._route_failed())
 
     def drone_visual(self) -> tuple:
         """
@@ -360,9 +474,31 @@ class Simulation:
 
     def status(self) -> tuple:
         text, percent = self.mission.status()
+        if self.outcome == OUTCOME_LOW_BATTERY:
+            text = "Landed: low battery"
+        elif self.outcome == OUTCOME_BATTERY_DEPLETED:
+            text = "Battery empty: drone lost"
+        elif self.returning_home and self.outcome is None:
+            text = "Returning home"   # the battery row shows why (once found, the headline keeps saying so)
         speed = 0.0 if self.paused else self.drone.speed
         return (text, f'Position: {self.drone.pos}', f'Map searched: {percent}%',
-                f'Speed: {speed:.1f} tiles/s', f'Altitude: {self.drone.altitude:.0f} m')
+                f'Speed: {speed:.1f} tiles/s', f'Altitude: {self.drone.altitude:.0f} m',
+                f'Battery: {self.battery.percent:.0f}%{self._battery_note()}')
+
+    def _battery_note(self) -> str:
+        """What the battery row says after the percentage."""
+        if self.outcome == OUTCOME_LOW_BATTERY:
+            return " · landed"
+        if self.outcome == OUTCOME_BATTERY_DEPLETED:
+            return " · empty"
+        if self.landed:
+            return " · landed"
+        if self.returning_home:
+            return " · returning home"
+        minutes = int(self.battery.seconds_left() // 60)   # round down: never promise more than is left
+        if minutes >= 1:
+            return f" · {minutes} min remaining"
+        return " · under 1 min remaining"
 
     # --- Internal helpers ---
 
@@ -391,7 +527,7 @@ class Simulation:
     def _explore(self):
         """Idle drone: fly to the nearest tile it has not seen yet."""
         m = self.mission
-        if (m.found is not None or self.coverage_done
+        if (m.found is not None or self.coverage_done or self.returning_home
                 or m.operator_target is not None or m.current_poi is not None):
             return
 
@@ -425,6 +561,9 @@ class Simulation:
                 self.drone.route = None
                 self.drone.speed = 0.0
                 self.clear_targets()   # stop the search; queued targets are no longer needed
+                if self.outcome is None:
+                    self.outcome = OUTCOME_FOUND
+                self.returning_home = False
                 self.log(f"PERSON FOUND at {action[1]}")
                 return
 
@@ -450,12 +589,15 @@ class Simulation:
 
     def reset_drone_pos(self):
         """Put the drone back on its start tile, drop operator targets, and resume the search."""
-        if self.mission is None:
+        if self.mission is None or self.outcome in BATTERY_OUTCOMES or self.landed:
             return
         self.drone.pos = self.start
         self.drone.route = None
         self.drone.speed = 0.0
         self._update_altitude(None)
+        if self.returning_home:   # already heading home: this just gets it there
+            self._land_home()
+            return
         self.clear_targets()
         self.mission.interrupt()
         self._handle_action(self.mission.look(self.drone.pos))

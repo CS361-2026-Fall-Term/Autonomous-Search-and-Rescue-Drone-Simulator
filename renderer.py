@@ -18,7 +18,7 @@ import pygame
 
 import config
 import satellite
-from motion import cone_weights, fade_toward, beam_brightness
+from motion import cone_field, fade_field
 from sidebar import Sidebar, MIN_HEIGHT, aa_circle, make_font
 
 IMAGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "images")
@@ -48,7 +48,7 @@ DRONE_IMAGE_FACING = 90         # direction the drone image faces as drawn (90 =
 DRONE_WIDTH_TILES = 1.1         # drone image width, in tiles; height keeps the image's own proportions
 ICON_HEIGHT_TILES = 1.75        # height of the person, animal, rock, and "?" icons, in tiles
 ROTATION_STEP = 5               # rotated drone images are cached every 5 degrees
-FOV_SHADE_LEVELS = 32           # shades between transparent and full FOV_COLOR
+CONE_DETAIL = 6                 # points per tile the smooth cone is drawn at
 
 # Layers the operator can switch on and off (keys in game.py).
 VIEWS = ("elevation", "contours", "targets", "searched", "probability", "route")
@@ -120,7 +120,7 @@ class Renderer:
         self.frame_dt = 0.0    # seconds since the last frame, set in update()
         self.fps = 0.0         # game.py puts the FPS here so we can show it
         self.mouse_pos = (0, 0)
-        self.cone_alpha = {}   # tile -> current cone shade (0 to 1), eased over time
+        self.cone_shade = None   # cone brightness over the map, CONE_DETAIL points per tile, eased over time
 
         # PBI-10: the map is painted once and saved here. Painted again only when it changes.
         self._satellite = None        # satellite picture of the current map
@@ -179,12 +179,6 @@ class Renderer:
         self.rotated_drones = {}   # angle -> (rotated drone image, its shadow), filled as needed
         self.drone_radius = drone_w / 2   # the heading marker sits just outside this
 
-        # View cone shades from transparent to full FOV_COLOR (32 levels, so fades look smooth).
-        self.fov_shades = []
-        for level in range(FOV_SHADE_LEVELS):
-            shade = pygame.Surface((self.tile_w, self.tile_h), pygame.SRCALPHA)
-            shade.fill((*FOV_COLOR[:3], round(FOV_COLOR[3] * level / (FOV_SHADE_LEVELS - 1))))
-            self.fov_shades.append(shade)
         self.tile_fills = {}   # color -> see-through tile-sized surface
 
         self.line_w = max(1, round(self.ui_scale))
@@ -382,25 +376,45 @@ class Renderer:
     def _draw_smooth_fov(self, sim, terrain):
         """
         Shade the view cone from the drone's drawn position and angle, so it glides and
-        turns with the drone. Each tile's shade eases toward its target (quick to light up,
-        slow to fade, leaving a soft trail), and the beam dims toward its far end.
-        Drawing only: scanning still uses the exact tiles in mission.last_fov.
+        turns with the drone. The cone is a smooth shape with clean edges (not tile
+        squares), worked out at CONE_DETAIL points per tile. Each point eases toward its
+        target (quick to light up, slow to fade, leaving a soft trail), and the beam dims
+        toward its far end. Drawing only: scanning still uses mission.last_fov.
         """
-        pos = sim.drone_draw_pos()
-        targets = {}
-        for (x, y), weight in cone_weights(pos, sim.drone.angle,
-                                           (terrain.width, terrain.height)).items():
-            distance = math.hypot(x - pos[0], y - pos[1])
-            targets[(x, y)] = min(weight, 1.0) * beam_brightness(distance)
+        d = CONE_DETAIL
+        shape = (terrain.height * d, terrain.width * d)
+        if self.cone_shade is None or self.cone_shade.shape != shape:
+            self.cone_shade = np.zeros(shape)
 
-        top_level = len(self.fov_shades) - 1
-        for cell in set(targets) | set(self.cone_alpha):
-            alpha = fade_toward(self.cone_alpha.get(cell, 0.0), targets.get(cell, 0.0), self.frame_dt)
-            if alpha < 0.01:
-                self.cone_alpha.pop(cell, None)
-                continue
-            self.cone_alpha[cell] = alpha
-            self.screen.blit(self.fov_shades[round(alpha * top_level)], self.tile_rect(cell))
+        pos = sim.drone_draw_pos()
+        reach = 7                                       # cone depth plus a margin, in tiles
+        left, top = max(0, int(pos[0]) - reach), max(0, int(pos[1]) - reach)
+        right = min(terrain.width, int(pos[0]) + reach + 2)
+        bottom = min(terrain.height, int(pos[1]) + reach + 2)
+        target = np.zeros(shape)
+        target[top * d:bottom * d, left * d:right * d] = cone_field(
+            pos, sim.drone.angle, left, top, right - left, bottom - top, d)
+
+        shade = fade_field(self.cone_shade, target, self.frame_dt)
+        shade[shade < 0.004] = 0.0
+        self.cone_shade = shade
+
+        rows = np.flatnonzero(shade.any(axis=1))
+        cols = np.flatnonzero(shade.any(axis=0))
+        if not len(rows):
+            return
+        # Whole tiles around the lit area, so the picture lines up with the map.
+        t0, t1 = rows[0] // d, rows[-1] // d + 1
+        l0, l1 = cols[0] // d, cols[-1] // d + 1
+        block = shade[t0 * d:t1 * d, l0 * d:l1 * d]
+        picture = pygame.Surface((block.shape[1], block.shape[0]), pygame.SRCALPHA)
+        picture.fill((*FOV_COLOR[:3], 0))
+        alpha = pygame.surfarray.pixels_alpha(picture)
+        alpha[:] = np.round(block.T * FOV_COLOR[3]).astype(np.uint8)
+        del alpha                                       # unlock the surface
+        corner = self.tile_rect((l0, t0)).topleft
+        size = (round((l1 - l0) * self.tile_w), round((t1 - t0) * self.tile_h))
+        self.screen.blit(pygame.transform.smoothscale(picture, size), corner)
 
     def _draw_route(self, sim):
         """The drone's planned A* route, Google Maps style: blue with a light edge, ending in a pin."""

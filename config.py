@@ -10,8 +10,18 @@ DRONE_ACCELERATION = 3.0    # tiles per second per second, speeding up and braki
 EQUAL_SPEED_ALL_DIRECTIONS = True   # diagonal steps take sqrt(2) as long, so speed looks the same every way
 DRONE_SENSOR_RADIUS = 100   # lidar range used for path planning (covers the whole map)
 MAX_FRAME_DT = 0.25         # clamp long frames (e.g. window drag) so the drone never teleports
-TURN_SPEED = 240.0          # degrees per second the drone turns toward its heading
+TURN_SPEED = 720.0          # fastest the drone turns, degrees per second (a 180 turn takes ~0.3 s)
+TURN_SMOOTHING = 0.06       # seconds; turns ease into their final angle instead of stopping dead
+LOOK_AHEAD = 1.2            # tiles along the route the drone faces, so it turns into corners early
 REST_TIME = 0.15            # seconds hovering before the drone counts as stopped (starts its next flight from 0)
+
+# --- Battery ---
+BATTERY_CAPACITY = 360.0    # seconds the drone can hover on a full charge (flying uses it faster)
+MOVE_DRAIN = 0.25           # flying at cruise speed uses 25% more charge than hovering
+CLIMB_DRAIN = 0.01          # extra seconds of charge per metre climbed (descending is free)
+RETURN_RESERVE = 0.05       # head home in time to land with at least 5% left
+RETURN_MARGIN = 1.15        # budget 15% extra for the trip home (braking, slightly longer routes)
+LOW_BATTERY = 25            # percent: shown as a warning in the sidebar
 
 # --- Altitude ---
 METRES_PER_ELEVATION = 10   # one elevation unit is 10 m; lake level is 0 m

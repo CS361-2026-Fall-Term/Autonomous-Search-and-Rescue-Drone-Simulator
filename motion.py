@@ -6,6 +6,8 @@ Positions are (x, y) in tiles and can be fractional between two tiles.
 
 import math
 
+import numpy as np
+
 
 def lerp(a: float, b: float, t: float) -> float:
     """Blend from a (t = 0) to b (t = 1)."""
@@ -43,6 +45,47 @@ def turn_toward(current: float, target: float, max_step: float) -> float:
         return target % 360
     step = max_step if difference > 0 else -max_step
     return (current + step) % 360
+
+
+def ease_angle(current: float, target: float, dt: float,
+               smoothing: float, max_rate: float) -> float:
+    """
+    Turn from current toward target the shorter way: quickly at first, easing into the
+    final angle over about `smoothing` seconds, but never faster than max_rate degrees
+    per second. Frame-rate independent. Returns an angle from 0 to 360.
+    """
+    difference = angle_difference(current, target)
+    if abs(difference) < 0.5:
+        return target % 360
+    step = difference * (1 - math.exp(-dt / smoothing)) if smoothing > 0 else difference
+    limit = max_rate * dt
+    step = max(-limit, min(limit, step))
+    return (current + step) % 360
+
+
+def look_ahead_angle(points: list, distance: float):
+    """
+    Screen angle (degrees, counterclockwise from east) from points[0] toward the spot
+    `distance` tiles along the path through points, or None if the path is too short.
+    Facing a little ahead makes the drone turn into a corner before it reaches it.
+    """
+    if len(points) < 2:
+        return None
+    start = points[0]
+    left = distance
+    target = start
+    for a, b in zip(points, points[1:]):
+        seg = math.hypot(b[0] - a[0], b[1] - a[1])
+        if seg >= left:
+            t = left / seg if seg else 0.0
+            target = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+            break
+        left -= seg
+        target = b
+    dx, dy = target[0] - start[0], target[1] - start[1]
+    if math.hypot(dx, dy) < 1e-6:
+        return None
+    return math.degrees(math.atan2(-dy, dx)) % 360   # screen y grows downward
 
 
 # --- Smooth view cone (drawing only) ---
@@ -102,9 +145,62 @@ def cone_weights(pos: tuple, angle: float, grid_size: tuple,
 
 
 
+CONE_EDGE = 0.12   # tiles over which the smooth drawn cone's outline fades (anti-aliasing)
+
+
+def _cone_margin_grid(dx, dy, heading: str, depth: int, half_width: int):
+    """_cone_margin for whole arrays of points at once (numpy)."""
+    ux, uy = DIRECTIONS[heading]
+    if ux == 0 or uy == 0:
+        forward = dx * ux + dy * uy
+        side = np.abs(-dx * uy + dy * ux)
+        return np.minimum(np.minimum(forward - 0.5 - side, half_width + 0.5 - side),
+                          depth + 0.5 - forward)
+    forward = (dx * ux + dy * uy) / 2
+    side = np.abs(-dx * uy + dy * ux) / 2
+    return np.minimum(np.minimum(forward - 0.5 - side, half_width / 2 + 0.25 - side),
+                      depth + 0.5 - forward - side)
+
+
+def cone_field(pos: tuple, angle: float, left: int, top: int, cols: int, rows: int,
+               detail: int, depth: int = 5, half_width: int = 2):
+    """
+    The drawn view cone as a smooth shape instead of whole tiles: brightness (0 to 1) at
+    `detail` x `detail` points per tile, for the block of tiles starting at (left, top).
+    Same outline as cone_weights (so it covers the scanned tiles) but with clean,
+    anti-aliased edges, dimming toward the far end like beam_brightness.
+    Returns an array of shape (rows * detail, cols * detail), indexed [y, x].
+    """
+    offsets = (np.arange(cols * detail) + 0.5) / detail - 0.5
+    xs = left + offsets
+    ys = top + (np.arange(rows * detail) + 0.5) / detail - 0.5
+    dx = xs[np.newaxis, :] - pos[0]
+    dy = ys[:, np.newaxis] - pos[1]
+    step = (angle % 360) / 45
+    first = int(step) % 8
+    blend = step - int(step)
+    coverage = np.zeros((rows * detail, cols * detail))
+    for heading, share in ((ANGLE_ORDER[first], 1 - blend), (ANGLE_ORDER[(first + 1) % 8], blend)):
+        if share > 0:
+            margin = _cone_margin_grid(dx, dy, heading, depth, half_width)
+            coverage += share * np.clip(0.5 + margin / CONE_EDGE, 0.0, 1.0)
+    distance = np.hypot(dx, dy)
+    beam = 1 - (1 - BEAM_FAR) * np.clip((distance - 1) / depth, 0.0, 1.0)
+    return coverage * beam
+
+
+def fade_field(current, target, dt: float,
+               fade_in: float = None, fade_out: float = None):
+    """fade_toward for whole arrays at once: quick to light up, slow to fade."""
+    fade_in = CONE_FADE_IN if fade_in is None else fade_in
+    fade_out = CONE_FADE_OUT if fade_out is None else fade_out
+    keep = np.where(target > current, math.exp(-dt / fade_in), math.exp(-dt / fade_out))
+    return target + (current - target) * keep
+
+
 # --- Cone fading (drawing only) ---
 
-CONE_FADE_IN = 0.08    # seconds: tiles entering the cone light up quickly
+CONE_FADE_IN = 0.05    # seconds: tiles entering the cone light up quickly
 CONE_FADE_OUT = 0.10   # seconds: tiles leaving the cone fade slowly, leaving a soft trail
 BEAM_FAR = 0.6        # brightness at the far end of the cone (1.0 = next to the drone)
 

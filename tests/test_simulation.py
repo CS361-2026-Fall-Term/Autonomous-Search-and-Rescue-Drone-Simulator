@@ -277,16 +277,33 @@ def test_drone_drawn_on_its_tile_when_hovering():
 
 def test_drone_turns_gradually_toward_heading():
     from motion import HEADING_ANGLES
-    from config import TURN_SPEED
     sim = make_sim()
     sim.coverage_done = True                   # hover in place instead of exploring
     assert sim.drone.angle == HEADING_ANGLES["S"]
     sim.mission.heading = "N"                  # 180 degree turn
-    turn_time = 180 / TURN_SPEED
-    run_for(sim, turn_time / 2)
+    run_for(sim, 0.05)
     assert sim.drone.angle not in (HEADING_ANGLES["S"], HEADING_ANGLES["N"])   # mid-turn, no snap
-    run_for(sim, turn_time)
+    run_for(sim, 0.5)                          # a fast turn: done within half a second
     assert sim.drone.angle == HEADING_ANGLES["N"]
+
+
+def test_drone_faces_where_it_is_flying_while_searching():
+    import math
+    from motion import angle_difference
+    sim = make_sim()
+    off, frames = 0, 0
+    last = sim.drone_draw_pos()
+    for _ in range(600):                       # 10 seconds of autonomous search at 60 fps
+        sim.update(1 / 60)
+        now = sim.drone_draw_pos()
+        dx, dy = now[0] - last[0], now[1] - last[1]
+        if math.hypot(dx, dy) > 1e-4:
+            travel = math.degrees(math.atan2(-dy, dx)) % 360
+            frames += 1
+            off += abs(angle_difference(sim.drone.angle, travel)) > 30
+        last = now
+    assert frames > 100
+    assert off / frames < 0.2                  # the cone keeps up with turns instead of lagging
 
 
 def test_drone_faces_direction_of_travel():

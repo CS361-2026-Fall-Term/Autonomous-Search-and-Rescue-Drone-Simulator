@@ -11,6 +11,8 @@ cached backdrop; only the parts that change are drawn each frame.
 import pygame
 import pygame.gfxdraw
 
+from config import LOW_BATTERY
+
 # Google Maps colors
 SURFACE = (255, 255, 255)
 TEXT = (32, 33, 36)
@@ -23,9 +25,13 @@ BLUE_TONAL = (232, 240, 254)
 BLUE_TONAL_HOVER = (210, 227, 252)
 TRACK_ON = (138, 180, 248)
 TRACK_OFF = (189, 193, 198)
+BATTERY_OUTLINE = (154, 160, 166)   # battery outline; only the fill changes color
+GREEN = (30, 142, 62)          # battery: plenty of charge
+AMBER = (249, 171, 0)          # battery: low
+RED = (217, 48, 37)            # battery: nearly empty
 WINDOW_BG = (38, 40, 43)       # around the map when it doesn't fill the window
 SHADOW_PX = 8                  # soft shadow the panel casts over the map
-MIN_HEIGHT = 692               # points: the panel's controls need this much height
+MIN_HEIGHT = 724               # points: the panel's controls need this much height
 
 LAYERS = [                     # (view name, key, label), in key order
     ("elevation", "1", "Elevation colors"),
@@ -42,6 +48,29 @@ SHORTCUTS = [
     ("P", "Clear targets"),
     ("Esc", "Quit"),
 ]
+
+
+def mix(a: tuple, b: tuple, t: float) -> tuple:
+    """Blend color a toward color b (t = 0: a, t = 1: b)."""
+    return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+
+
+def luminance(color: tuple) -> float:
+    """Perceived brightness of a color, 0 (black) to 1 (white)."""
+    r, g, b = (c / 255 for c in color[:3])
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def battery_color(percent: float) -> tuple:
+    """Green when well charged, fading to amber at LOW_BATTERY and to red near empty."""
+    low, empty = LOW_BATTERY, LOW_BATTERY * 0.4
+    if percent >= 2 * low:
+        return GREEN
+    if percent >= low:
+        return mix(AMBER, GREEN, (percent - low) / low)
+    if percent >= empty:
+        return mix(RED, AMBER, (percent - empty) / (low - empty))
+    return RED
 
 
 def make_font(size: int, medium: bool = False) -> pygame.font.Font:
@@ -80,22 +109,23 @@ class Sidebar:
         self.pad = pad
         inner = width - 2 * pad
 
-        self.headline_y = px(84)
-        self.detail_rows = [px(118) + i * px(32) for i in range(4)]   # position, searched, speed, altitude
-        self.divider_ys = [px(70), px(260)]
+        self.headline_y = px(80)
+        self.headline_line_h = px(21)             # the headline gets two lines, so long ones wrap
+        self.detail_rows = [px(128) + i * px(32) for i in range(5)]   # position, searched, speed, altitude, battery
+        self.divider_ys = [px(70), px(302)]
 
         # Round action buttons in a row, labels underneath (like Directions / Save / Share).
-        top, column = px(276), inner // 3
+        top, column = px(318), inner // 3
         self.button_radius = px(20)
         self.pause_rect, self.reset_rect, self.debug_rect = (
             pygame.Rect(pad + i * column, top, column, px(68)) for i in range(3))
-        self.divider_ys.append(px(360))
+        self.divider_ys.append(px(402))
 
-        self.layers_title_y = px(376)
-        row_h = px(36)
-        self.layer_rects = {name: pygame.Rect(0, px(404) + i * row_h, width, row_h)
+        self.layers_title_y = px(418)
+        row_h = px(34)
+        self.layer_rects = {name: pygame.Rect(0, px(446) + i * row_h, width, row_h)
                             for i, (name, _, _) in enumerate(LAYERS)}
-        layers_bottom = px(404) + len(LAYERS) * row_h
+        layers_bottom = px(446) + len(LAYERS) * row_h
         self.divider_ys.append(layers_bottom + px(10))
 
         self.line_h = line_h = px(18)
@@ -122,6 +152,22 @@ class Sidebar:
                 self._text_cache.clear()
             self._text_cache[key] = font.render(text, True, color)
         return self._text_cache[key]
+
+    def _wrap(self, text: str, font: pygame.font.Font, width: int, max_lines: int = 2) -> list:
+        """Break text into lines that fit in width pixels, at most max_lines (the last one shortened)."""
+        lines, line = [], ""
+        for word in text.split():
+            candidate = f"{line} {word}" if line else word
+            if line and font.size(candidate)[0] > width:
+                lines.append(line)
+                line = word
+            else:
+                line = candidate
+        if line:
+            lines.append(line)
+        if len(lines) > max_lines:
+            lines = lines[:max_lines - 1] + [" ".join(lines[max_lines - 1:])]
+        return [self._fit(l, font, width) for l in lines]
 
     def _fit(self, text: str, font: pygame.font.Font, width: int) -> str:
         """Shorten text with an ellipsis so it fits in width pixels."""
@@ -204,9 +250,10 @@ class Sidebar:
             return
 
         headline, *details = status
-        surface.blit(self.text(self._fit(headline, self.headline_font, inner), self.headline_font, TEXT),
-                     (pad, self.headline_y))
-        values = [detail.split(": ", 1)[-1] for detail in details]   # position, searched, speed, altitude
+        for i, line in enumerate(self._wrap(headline, self.headline_font, inner)):
+            surface.blit(self.text(line, self.headline_font, TEXT),
+                         (pad, self.headline_y + i * self.headline_line_h))
+        values = [detail.split(": ", 1)[-1] for detail in details]   # position, searched, speed, altitude, battery
         labels = ["Position", "Searched", "Speed", "Altitude"]
         icons = ("pin", "search", "speed", "altitude")
         for y, icon, label, value in zip(self.detail_rows, icons, labels, values):
@@ -228,6 +275,45 @@ class Sidebar:
         done.width = max(0, round(bar.width * min(fraction, 1.0)))
         if done.width:
             pygame.draw.rect(surface, BLUE, done, border_radius=px(2))
+
+        if len(values) > 4:
+            self._draw_battery(surface, values[4], self.detail_rows[4])
+
+    def _draw_battery(self, surface, value, y):
+        """
+        Small battery whose fill shrinks with the charge and fades from green through
+        amber to red; the outline stays grey. The charge and time remaining sit beside
+        it, e.g. "93%" over "3 min remaining", with a "Battery" label on the right.
+        """
+        px, pad = self.px, self.pad
+        percent_text, _, note = value.partition("%")
+        try:
+            percent = max(0.0, min(100.0, float(percent_text)))
+        except ValueError:
+            percent = 100.0
+        note = note.lstrip(" ·")
+
+        center_y = y + px(16)
+        body = pygame.Rect(0, 0, px(44), px(22))
+        body.midleft = (pad, center_y)
+        tip = pygame.Rect(body.right + px(1), center_y - px(4), px(3), px(8))
+        pygame.draw.rect(surface, BATTERY_OUTLINE, body, width=max(1, px(2)), border_radius=px(6))
+        pygame.draw.rect(surface, BATTERY_OUTLINE, tip, border_radius=px(1))
+        fill = body.inflate(-px(8), -px(8))
+        fill.width = round(fill.width * percent / 100)
+        if fill.width:
+            pygame.draw.rect(surface, battery_color(percent), fill, border_radius=px(3))
+
+        left = body.right + px(16)
+        head = self.text(f"{percent_text}%", self.section_font, TEXT)
+        head_rect = head.get_rect(bottomleft=(left, center_y + px(2)))
+        surface.blit(head, head_rect)
+        label = self.text("Battery", self.small_font, SECONDARY)
+        surface.blit(label, label.get_rect(midright=(self.rect.width - pad, head_rect.centery)))
+        if note:
+            room = self.rect.width - pad - left
+            detail = self.text(self._fit(note, self.small_font, room), self.small_font, SECONDARY)
+            surface.blit(detail, detail.get_rect(topleft=(left, center_y + px(3))))
 
     def _action(self, surface, rect, label, icon, mouse_pos, primary=False):
         """Round button with its label underneath."""
