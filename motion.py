@@ -135,7 +135,7 @@ def cone_weights(pos: tuple, angle: float, grid_size: tuple,
 # --- Cone fading (drawing only) ---
 
 CONE_FADE_IN = 0.08    # seconds: tiles entering the cone light up quickly
-CONE_FADE_OUT = 0.30   # seconds: tiles leaving the cone fade slowly, leaving a soft trail
+CONE_FADE_OUT = 0.10   # seconds: tiles leaving the cone fade slowly, leaving a soft trail
 BEAM_FAR = 0.6        # brightness at the far end of the cone (1.0 = next to the drone)
 
 

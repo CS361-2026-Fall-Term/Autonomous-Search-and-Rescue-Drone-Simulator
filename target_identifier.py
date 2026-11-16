@@ -18,6 +18,7 @@ BIG_MOUNTAIN = 3        # top-left tile of a 2x2 mountain
 BIG_MOUNTAIN_PART = 4   # other three tiles of a 2x2 mountain
 WATER = 5
 SAND = 6
+MOUNTAIN_TOP = 7
 
 BLOCKING_TILES = {MOUNTAIN, BIG_MOUNTAIN, BIG_MOUNTAIN_PART}
 
@@ -341,7 +342,7 @@ def find_person(detections: list):
     return None
 
 
-def place_objects(grid, counts: dict = None, exclude=(), seed=None) -> dict:
+def place_objects(grid, counts: dict = None, exclude=(), seed=None, probability=None) -> dict:
     """
     Randomly place objects on tiles that are not mountains.
 
@@ -367,18 +368,40 @@ def place_objects(grid, counts: dict = None, exclude=(), seed=None) -> dict:
         for x in range(width)
         if get_cell(grid, (x, y)) not in BLOCKING_TILES and (x, y) not in exclude
     ]
-
     total = sum(counts.values())
     if total > len(free_cells):
         raise ValueError("Not enough free tiles to place all objects")
 
-    chosen = rng.sample(free_cells, total)
+    if probability is not None and counts.get("Person", 0) > 0:
+        weights = [probability[y][x] for x, y in free_cells]
+
+        if sum(weights) <= 0:
+            raise ValueError("No valid cells have positive probability")
+
+        person_cell = rng.choices(
+            free_cells,
+            weights=weights,
+            k=1
+        )[0]
+        
+        free_cells.remove(person_cell)
+
+    else:
+        person_cell = None
+
+    # Randomly select positions for remaining objects
+    chosen = rng.sample(free_cells, total - (1 if person_cell else 0))
 
     objects = {}
     i = 0
+
     for obj_type, count in counts.items():
         for _ in range(count):
-            objects[chosen[i]] = obj_type
-            i += 1
+            if obj_type == "Person" and person_cell is not None:
+                objects[person_cell] = obj_type
+                person_cell = None
+            else:
+                objects[chosen[i]] = obj_type
+                i += 1
 
     return objects
