@@ -25,7 +25,7 @@ TRACK_ON = (138, 180, 248)
 TRACK_OFF = (189, 193, 198)
 WINDOW_BG = (38, 40, 43)       # around the map when it doesn't fill the window
 SHADOW_PX = 8                  # soft shadow the panel casts over the map
-MIN_HEIGHT = 660               # points: the panel's controls need this much height
+MIN_HEIGHT = 692               # points: the panel's controls need this much height
 
 LAYERS = [                     # (view name, key, label), in key order
     ("elevation", "1", "Elevation colors"),
@@ -81,26 +81,26 @@ class Sidebar:
         inner = width - 2 * pad
 
         self.headline_y = px(84)
-        self.detail_rows = [px(118) + i * px(32) for i in range(3)]   # position, searched, speed
-        self.divider_ys = [px(70), px(228)]
+        self.detail_rows = [px(118) + i * px(32) for i in range(4)]   # position, searched, speed, altitude
+        self.divider_ys = [px(70), px(260)]
 
         # Round action buttons in a row, labels underneath (like Directions / Save / Share).
-        top, column = px(244), inner // 3
+        top, column = px(276), inner // 3
         self.button_radius = px(20)
         self.pause_rect, self.reset_rect, self.debug_rect = (
             pygame.Rect(pad + i * column, top, column, px(68)) for i in range(3))
-        self.divider_ys.append(px(328))
+        self.divider_ys.append(px(360))
 
-        self.layers_title_y = px(344)
+        self.layers_title_y = px(376)
         row_h = px(36)
-        self.layer_rects = {name: pygame.Rect(0, px(372) + i * row_h, width, row_h)
+        self.layer_rects = {name: pygame.Rect(0, px(404) + i * row_h, width, row_h)
                             for i, (name, _, _) in enumerate(LAYERS)}
-        layers_bottom = px(372) + len(LAYERS) * row_h
+        layers_bottom = px(404) + len(LAYERS) * row_h
         self.divider_ys.append(layers_bottom + px(10))
 
-        line_h = px(20)
+        self.line_h = line_h = px(18)
         self.shortcuts_top = height - pad - (len(SHORTCUTS) + 1) * line_h
-        self.show_shortcuts = self.shortcuts_top > layers_bottom + px(24)
+        self.show_shortcuts = self.shortcuts_top > layers_bottom + px(12)
         self.fps_pos = (width - pad, height - pad)
 
     # --- Clicks ---
@@ -165,7 +165,7 @@ class Sidebar:
             surface.blit(self.text("Keyboard shortcuts", self.label_font, SECONDARY),
                          (pad, self.shortcuts_top))
             for i, (keys, action) in enumerate(SHORTCUTS):
-                y = self.shortcuts_top + (i + 1) * px(20)
+                y = self.shortcuts_top + (i + 1) * self.line_h
                 surface.blit(self.text(keys, self.small_font, TEXT), (pad, y))
                 surface.blit(self.text(action, self.small_font, SECONDARY), (pad + px(88), y))
 
@@ -203,12 +203,13 @@ class Sidebar:
                              (pad, self.detail_rows[0] + px(4) + i * px(22)))
             return
 
-        headline, position, searched, speed = status
+        headline, *details = status
         surface.blit(self.text(self._fit(headline, self.headline_font, inner), self.headline_font, TEXT),
                      (pad, self.headline_y))
-        values = [position.split(": ", 1)[-1], searched.split(": ", 1)[-1], speed.split(": ", 1)[-1]]
-        labels = ["Position", "Searched", "Speed"]
-        for y, icon, label, value in zip(self.detail_rows, ("pin", "search", "speed"), labels, values):
+        values = [detail.split(": ", 1)[-1] for detail in details]   # position, searched, speed, altitude
+        labels = ["Position", "Searched", "Speed", "Altitude"]
+        icons = ("pin", "search", "speed", "altitude")
+        for y, icon, label, value in zip(self.detail_rows, icons, labels, values):
             center_y = y + px(12)
             self._icon(surface, icon, (pad + px(10), center_y), SECONDARY)
             value_text = self.text(value, self.body_font, TEXT)
@@ -280,6 +281,13 @@ class Sidebar:
         elif icon == "search":
             pygame.draw.circle(surface, color, (round(cx - 2 * u), round(cy - 2 * u)), round(6 * u), w)
             pygame.draw.line(surface, color, (cx + 2 * u, cy + 2 * u), (cx + 7 * u, cy + 7 * u), w + 1)
+        elif icon == "altitude":   # mountain with an arrow above it
+            pygame.draw.polygon(surface, color, [(cx - 9 * u, cy + 7 * u), (cx - 2 * u, cy - 2 * u),
+                                                 (cx + 2 * u, cy + 2 * u), (cx + 4 * u, cy),
+                                                 (cx + 9 * u, cy + 7 * u)])
+            pygame.draw.line(surface, color, (cx + 4 * u, cy - 4 * u), (cx + 4 * u, cy - 10 * u), w)
+            pygame.draw.polygon(surface, color, [(cx + 1 * u, cy - 7 * u), (cx + 7 * u, cy - 7 * u),
+                                                 (cx + 4 * u, cy - 11 * u)])
         elif icon == "speed":
             box = pygame.Rect(0, 0, round(16 * u), round(16 * u))
             box.center = (round(cx), round(cy + 2 * u))

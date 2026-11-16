@@ -38,14 +38,14 @@ FILL_ALPHA = 80                       # see-through fill of target, selection, a
 ROUTE_COLOR = GOOGLE_BLUE             # planned route, like a Google Maps route
 ROUTE_CASING = WHITE                  # light edge so the route also reads on dark forest
 PIN_DOT = (165, 14, 14)               # dark center of the destination pin
-DRONE_HALO = (66, 133, 244, 70)       # light blue disc under the drone
-SHADOW_OFFSET = (3, 4)                # pixels; the sun is in the north-west, so shadows fall south-east
+SHADOW_OFFSET = (3, 4)                # pixels at cruise height and a 15 px tile; the sun is in the
+                                      # north-west, so shadows fall south-east
 SHADOW_ALPHA = 110
 TINT_ALPHA = 150                      # opacity of the elevation / probability color layers
 RESIZE_SETTLE = 0.3                   # seconds a new window size must last before the map is repainted
 
 DRONE_IMAGE_FACING = 90         # direction the drone image faces as drawn (90 = north): its wide side is the front
-DRONE_WIDTH_TILES = 1.6         # drone image width, in tiles; height keeps the image's own proportions
+DRONE_WIDTH_TILES = 1.1         # drone image width, in tiles; height keeps the image's own proportions
 ICON_HEIGHT_TILES = 1.75        # height of the person, animal, rock, and "?" icons, in tiles
 ROTATION_STEP = 5               # rotated drone images are cached every 5 degrees
 FOV_SHADE_LEVELS = 32           # shades between transparent and full FOV_COLOR
@@ -177,10 +177,7 @@ class Renderer:
         drone_w = self.tile_w * DRONE_WIDTH_TILES
         self.drone = load_image("drone.png", (drone_w, drone_w * self._drone_aspect))
         self.rotated_drones = {}   # angle -> (rotated drone image, its shadow), filled as needed
-        self.drone_radius = drone_w / 2 + 2
-        size = int(self.drone_radius * 2) + 4
-        self.drone_halo = pygame.Surface((size, size), pygame.SRCALPHA)
-        aa_circle(self.drone_halo, DRONE_HALO, (size / 2, size / 2), self.drone_radius)
+        self.drone_radius = drone_w / 2   # the heading marker sits just outside this
 
         # View cone shades from transparent to full FOV_COLOR (32 levels, so fades look smooth).
         self.fov_shades = []
@@ -466,14 +463,16 @@ class Renderer:
                                      cy + self.tile_h * 0.4 - image.get_height()))
 
     def _draw_drone(self, sim):
-        """Draw the drone like Google Maps' location dot: light blue disc, white ring, heading marker."""
+        """
+        Draw the drone turned to face its heading, with a heading marker. Its shadow
+        falls farther away the higher the drone is above the ground.
+        """
         center = self.tile_center(sim.drone_draw_pos())
         image, shadow = self._rotated_drone(sim.drone.angle)
-        halo = self.drone_halo
-        self.screen.blit(halo, (center[0] - halo.get_width() / 2, center[1] - halo.get_height() / 2))
-        pygame.draw.circle(self.screen, WHITE, center, self.drone_radius, 2 * self.line_w)
-        self.screen.blit(shadow, (center[0] - shadow.get_width() / 2 + SHADOW_OFFSET[0],
-                                  center[1] - shadow.get_height() / 2 + SHADOW_OFFSET[1]))
+        height = sim.drone.height_above_ground / config.CRUISE_HEIGHT
+        reach = max(0.5, min(height, 3.0)) * self.tile_w / satellite.REFERENCE_TILE_PX
+        self.screen.blit(shadow, (center[0] - shadow.get_width() / 2 + SHADOW_OFFSET[0] * reach,
+                                  center[1] - shadow.get_height() / 2 + SHADOW_OFFSET[1] * reach))
         self.screen.blit(image, (center[0] - image.get_width() / 2, center[1] - image.get_height() / 2))
         self._draw_heading_marker(center, sim.drone.angle)
 
@@ -494,14 +493,14 @@ class Renderer:
 
     def _draw_heading_marker(self, center: tuple, angle: float):
         """
-        Small triangle on the drone's ring, pointing the way it faces.
+        Small triangle just outside the drone, pointing the way it faces.
         The drone image looks almost the same from every side, so the marker
         makes the direction clear.
         """
         a = math.radians(angle)
         dx, dy = math.cos(a), -math.sin(a)          # screen y grows downward
         r = self.drone_radius + 2
-        size = max(3.0, self.tile_w * 0.3)
+        size = max(3.0, self.tile_w * 0.25)
         tip = (center[0] + dx * (r + size), center[1] + dy * (r + size))
         base = (center[0] + dx * r, center[1] + dy * r)
         side = (-dy * size * 0.75, dx * size * 0.75)    # perpendicular to the direction

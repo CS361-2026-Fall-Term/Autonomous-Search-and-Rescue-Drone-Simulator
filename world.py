@@ -37,6 +37,7 @@ class TerrainMap:
         self.contours = []    # contours[y][x] -> True if a contour line crosses the tile
         self.moisture = []    # moisture[y][x] -> 0 (dry) to 1 (wet), only changes how the map looks
         self.version = 0      # goes up whenever the terrain changes, so drawings know to redo it
+        self._clearance = None        # (cache key, heights): see clearance_altitude
         self.randomize()
 
         
@@ -142,6 +143,42 @@ class TerrainMap:
                  for x in range(self.width)]
                 for y in range(self.height)]
 
+
+    def _tile_metres(self, x: int, y: int) -> float:
+        """Height of tile (x, y) in metres above lake level (lakes are 0)."""
+        lake_level = ELEVATION_RANGE[0] + WATER_LEVEL * (ELEVATION_RANGE[1] - ELEVATION_RANGE[0])
+        return max(0.0, (self.elevation[y][x] - lake_level) * config.METRES_PER_ELEVATION)
+
+    def _blend(self, height_of, pos: tuple) -> float:
+        """height_of(x, y) at pos, which may be between tiles: the four nearest tiles are blended."""
+        x = min(max(pos[0], 0.0), self.width - 1.0)
+        y = min(max(pos[1], 0.0), self.height - 1.0)
+        x0, y0 = int(x), int(y)
+        x1, y1 = min(x0 + 1, self.width - 1), min(y0 + 1, self.height - 1)
+        fx, fy = x - x0, y - y0
+        top = height_of(x0, y0) * (1 - fx) + height_of(x1, y0) * fx
+        bottom = height_of(x0, y1) * (1 - fx) + height_of(x1, y1) * fx
+        return top * (1 - fy) + bottom * fy
+
+    def ground_altitude(self, pos: tuple) -> float:
+        """Height of the ground (or lake surface) in metres above lake level at pos."""
+        return self._blend(self._tile_metres, pos)
+
+    def clearance_altitude(self, pos: tuple) -> float:
+        """
+        Height of the highest ground within LOOKAHEAD_TILES of pos, in metres.
+        Flying above this, a drone starts climbing before it reaches a ridge.
+        """
+        key = (self.version, id(self.elevation))
+        if self._clearance is None or self._clearance[0] != key:
+            r = config.LOOKAHEAD_TILES
+            highest = [[max(self._tile_metres(nx, ny)
+                            for ny in range(max(0, y - r), min(self.height, y + r + 1))
+                            for nx in range(max(0, x - r), min(self.width, x + r + 1)))
+                        for x in range(self.width)] for y in range(self.height)]
+            self._clearance = (key, highest)
+        highest = self._clearance[1]
+        return self._blend(lambda x, y: highest[y][x], pos)
 
     def in_bounds(self, pos: tuple) -> bool:
         x, y = pos
