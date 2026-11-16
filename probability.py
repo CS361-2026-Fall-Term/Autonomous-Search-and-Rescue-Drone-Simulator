@@ -42,24 +42,16 @@ def tree_density(grid, pos: tuple) -> float:
 
 
 
-def build_probability_map(grid, elevation,lkp) -> list:
+def travel_distances(grid, lkp: tuple) -> list:
     """
-    Return prob[y][x], the chance the person is on each tile. The map sums to 1.
-
-    Args:
-        grid: Rows of tile codes or Tile objects, indexed grid[y][x].
-        elevation: Rows of tile heights, indexed elevation[y][x].
-
-    Mountain tiles get 0, since people are never placed on them. Every other
-    tile starts at 1 and is scaled by:
-        water       WATER_FACTOR
-        elevation   lower ground is likelier (down to 1 - ELEVATION_PENALTY)
-        trees       more trees around the tile is likelier (up to 1 + TREE_BONUS)
+    Return dist[y][x], the cheapest walking cost from lkp to each tile,
+    using TILE_TRAVERSAL_WEIGHT. With no lkp, every tile is distance 0.
     """
-    lx, ly = lkp
     width, height = get_grid_size(grid)
-    low, high = config.MIN_ELEVATION, config.MAX_ELEVATION
-    
+    if lkp is None:
+        return [[0.0] * width for _ in range(height)]
+
+    lx, ly = lkp
     distances = [
         [float("inf") for _ in range(width)]
         for _ in range(height)
@@ -87,14 +79,48 @@ def build_probability_map(grid, elevation,lkp) -> list:
             current_tile = get_cell(grid,(x, y))
             # Average the movement costs of the two tiles.
             movement_cost = (
-                TILE_TRAVERSAL_WEIGHT[current_tile]
-                + TILE_TRAVERSAL_WEIGHT[next_tile]
+                traversal_weight(current_tile)
+                + traversal_weight(next_tile)
             ) / 2
             new_dist = current_dist + movement_cost * step_length
             if new_dist < distances[ny][nx]:
                 distances[ny][nx] = new_dist
                 heapq.heappush(queue, (new_dist, nx, ny))
-    
+    return distances
+
+
+def traversal_weight(tile: int) -> float:
+    """Walking cost of a tile. Codes not in the table (e.g. big mountains) cost like a mountain or open ground."""
+    if tile in TILE_TRAVERSAL_WEIGHT:
+        return TILE_TRAVERSAL_WEIGHT[tile]
+    return TILE_TRAVERSAL_WEIGHT[MOUNTAIN] if tile in BLOCKING_TILES else TILE_TRAVERSAL_WEIGHT[EMPTY]
+
+
+def obscurity_weight(tile: int) -> float:
+    if tile in TILE_OBSCURITY_WEIGHT:
+        return TILE_OBSCURITY_WEIGHT[tile]
+    return TILE_OBSCURITY_WEIGHT[MOUNTAIN] if tile in BLOCKING_TILES else TILE_OBSCURITY_WEIGHT[EMPTY]
+
+
+def build_probability_map(grid, elevation, lkp=None) -> list:
+    """
+    Return prob[y][x], the chance the person is on each tile. The map sums to 1.
+
+    Args:
+        grid: Rows of tile codes or Tile objects, indexed grid[y][x].
+        elevation: Rows of tile heights, indexed elevation[y][x].
+        lkp: Last known position (x, y). If None, distance doesn't affect the map.
+
+    Every tile starts at 1 and is scaled by:
+        distance    farther walking distance from the lkp is less likely
+        terrain     TILE_OBSCURITY_WEIGHT (hidden tiles are likelier)
+        elevation   lower ground is likelier (down to 1 - ELEVATION_PENALTY)
+        trees       more trees around the tile is likelier (up to 1 + TREE_BONUS)
+    """
+    width, height = get_grid_size(grid)
+    low, high = config.MIN_ELEVATION, config.MAX_ELEVATION
+    distances = travel_distances(grid, lkp)
+
     scores = [
         [0.0 for _ in range(width)]
         for _ in range(height)
@@ -113,7 +139,7 @@ def build_probability_map(grid, elevation,lkp) -> list:
             distance_score = math.exp(-distance / DISTANCE_SCALE)
 
             # Terrain: use the tile's obscurity multiplier.
-            obscurity_score = TILE_OBSCURITY_WEIGHT[tile]
+            obscurity_score = obscurity_weight(tile)
 
             # Elevation: lower ground receives a higher score.
             elevation_value = elevation[y][x]
