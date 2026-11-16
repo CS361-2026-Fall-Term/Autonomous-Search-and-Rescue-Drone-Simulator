@@ -373,7 +373,7 @@ def place_objects(grid, counts: dict = None, exclude=(), seed=None, probability=
         raise ValueError("Not enough free tiles to place all objects")
 
     if probability is not None and counts.get("Person", 0) > 0:
-        weights = [probability[x][y] for x, y in free_cells]
+        weights = [probability[y][x] for x, y in free_cells]
 
         if sum(weights) <= 0:
             raise ValueError("No valid cells have positive probability")
