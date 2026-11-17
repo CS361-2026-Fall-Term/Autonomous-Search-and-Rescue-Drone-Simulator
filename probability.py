@@ -226,3 +226,11 @@ def person_spawn_map(grid, elevation, lkp, person_type: str) -> list:
             weights[y][x] = (math.exp(-distances[y][x] / DISTANCE_SCALE)
                              * person_weight(grid, (x, y), person_type, share))
     return weights
+
+
+def normalize(weights) -> list:
+    """Scale weights[y][x] so they add up to 1 (left as is if they are all 0)."""
+    total = sum(sum(row) for row in weights)
+    if total <= 0:
+        return [list(row) for row in weights]
+    return [[w / total for w in row] for row in weights]

@@ -215,3 +215,63 @@ def test_hours_are_shown_with_decimals():
     assert format_hours(0.0) == "0.000 h"
     assert format_hours(43 / 3600) == "0.012 h"
     assert format_hours(1.5) == "1.50 h"
+
+
+
+# --- The map the drone searches by ---
+
+def test_drone_searches_with_the_missing_persons_own_map():
+    import math
+    from probability import normalize
+    for seed in range(8):
+        sim = Simulation(30, 24, seed=seed, log=lambda *_: None)
+        sim.post_lkp_setup((15, 12))
+        kind = next(t for t in sim.mission.objects.values() if is_person(t))
+        expected = normalize(person_spawn_map(sim.terrain.terrain, sim.terrain.elevation,
+                                              sim.lkp, kind))
+        prob = sim.probability_map
+        assert sim.mission.probability is prob          # same map drawn and searched
+        assert math.isclose(sum(map(sum, prob)), 1.0)
+        # Same shape as the person's spawn map wherever the person could be.
+        (px, py), = [p for p, t in sim.mission.objects.items() if is_person(t)]
+        assert prob[py][px] > 0
+        ratio = prob[py][px] / expected[py][px]
+        for y in range(0, 24, 5):
+            for x in range(0, 30, 5):
+                if prob[y][x] > 0:
+                    assert math.isclose(prob[y][x], expected[y][x] * ratio, rel_tol=1e-9)
+
+
+def test_climber_map_puts_more_weight_on_mountains_than_the_general_map():
+    from probability import build_probability_map
+    grid, elevation = mixed_map()
+    sim = Simulation(16, 10, seed=0, log=lambda *_: None)
+    sim.terrain.terrain, sim.terrain.elevation = grid, elevation
+    sim.new_mission({(13, 0): "CLIMBER"})
+    general = build_probability_map(grid, elevation, None)
+    mountain = lambda m: sum(m[y][x] for y in range(10) for x in range(11, 16))
+    assert mountain(sim.probability_map) > mountain(general)
+
+
+def test_unknown_kind_keeps_the_general_map():
+    sim = Simulation(7, 7, seed=0, log=lambda *_: None)
+    sim.terrain.terrain = [[EMPTY] * 7 for _ in range(7)]
+    sim.new_mission({(6, 6): "PERSON"})
+    from probability import build_probability_map
+    assert sim.probability_map == build_probability_map(sim.terrain.terrain,
+                                                        sim.terrain.elevation, sim.lkp)
+
+
+def test_exploring_checks_mountain_edges_and_finds_a_climber_there():
+    """Nothing points the drone at the climber: exploring has to check the mountain edge."""
+    sim = Simulation(9, 9, speed=2.0, seed=0, log=lambda *_: None, acceleration=None)
+    terrain = [[EMPTY] * 9 for _ in range(9)]
+    for y in range(9):
+        terrain[y][7] = terrain[y][8] = MOUNTAIN
+    sim.terrain.terrain = terrain
+    sim.new_mission({(7, 8): "CLIMBER"})
+    for _ in range(64 * 120):
+        sim.update(1 / 64)
+        if sim.mission.found:
+            break
+    assert sim.mission.found == (7, 8)
