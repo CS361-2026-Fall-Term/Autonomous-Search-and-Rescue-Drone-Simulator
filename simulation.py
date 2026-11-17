@@ -13,11 +13,12 @@ from battery import Battery, routes_home
 from config import (MAP_WIDTH, MAP_HEIGHT, DRONE_SPEED, DRONE_ACCELERATION, DRONE_SENSOR_RADIUS,
                     TURN_SPEED, TURN_SMOOTHING, LOOK_AHEAD, REST_TIME, EQUAL_SPEED_ALL_DIRECTIONS,
                     CRUISE_HEIGHT, ALTITUDE_SMOOTHING, MIN_CLEARANCE, BATTERY_CAPACITY)
-from mission import Mission
+from mission import Mission, PERSON_LABELS
 from motion import lerp_point, HEADING_ANGLES, ease_angle, look_ahead_angle
-from probability import build_probability_map
+from probability import build_probability_map, person_spawn_map, normalize
 from rover import Rover, SUCCESS, STUCK
-from target_identifier import place_objects
+from target_identifier import (place_objects, BLOCKING_TILES, is_person, heading_toward,
+                               PERSON_TYPE_WEIGHTS, DEFAULT_OBJECT_COUNTS)
 from world import TerrainMap
 
 # How a mission ended (Simulation.outcome). None while the mission is still running.
@@ -111,7 +112,9 @@ class Simulation:
         self.home_routes = {}        # tile -> (distance home in tiles, metres climbed on the way)
         self.returning_home = False  # low battery: flying back to the start tile
         self.landed = False          # person found, then the drone flew home and landed
-        self.outcome = None          # how the mission ended (OUTCOME_*), None while running     # how the mission ended (OUTCOME_*), None while running
+        self.outcome = None          # how the mission ended (OUTCOME_*), None while running
+        self.elapsed = 0.0           # seconds of mission time (stops when paused or once the mission ends)
+        self.look_at = None          # mountain tile to turn and look at once the drone arrives beside it
     # --- Mission setup ---
 
     def new_mission(self, objects: dict = None):
@@ -128,23 +131,45 @@ class Simulation:
         self.area_tiles = set()
         self.coverage_done = False
         self.unreachable = set()   # tiles autonomous search could not reach
+        self.look_at = None
 
         self.grid = self.terrain.to_nav_grid()
         self.battery = Battery(self.battery_capacity)   # every mission starts fully charged
         self.returning_home = False
         self.landed = False
         self.outcome = None
+        self.elapsed = 0.0
         self.home_routes = routes_home(
             self.grid, self.start, math.sqrt(2) if EQUAL_SPEED_ALL_DIRECTIONS else 1.0,
             altitude=self.terrain.clearance_altitude)
-        self.probability_map = build_probability_map(self.terrain.terrain, self.terrain.elevation,self.lkp)
+        terrain = self.terrain
+        # Only where the drone can get to, or the person could never be found.
+        # People can also be on the edge of a mountain range, where the drone can still see them.
+        reachable = terrain.reachable_from(self.drone.pos)
+        visible = reachable | self.mountain_edge(reachable)
         if objects is None:
-            # Only where the drone can get to, or the person could never be found.
-            reachable = self.terrain.reachable_from(self.drone.pos)
-            cut_off = [(x, y) for y in range(self.terrain.height) for x in range(self.terrain.width)
-                       if (x, y) not in reachable]
-            objects = place_objects(self.terrain.terrain, exclude=[self.drone.pos] + cut_off,
-                                    seed=self.rng.randrange(2**32), probability=self.probability_map)
+            # Pick who is missing first: their profile decides where they are likely to be,
+            # and the operator (and so the drone) knows it, like a real lost-person profile.
+            kind = self.rng.choice(sorted(PERSON_TYPE_WEIGHTS))
+            spawn = person_spawn_map(terrain.terrain, terrain.elevation, self.lkp, kind)
+            counts = {kind: 1, **{t: n for t, n in DEFAULT_OBJECT_COUNTS.items() if not is_person(t)}}
+            cut_off = [(x, y) for y in range(terrain.height) for x in range(terrain.width)
+                       if (x, y) not in visible]
+            objects = place_objects(terrain.terrain, counts, exclude=[self.drone.pos] + cut_off,
+                                    seed=self.rng.randrange(2**32), people_on_mountains=True,
+                                    spawn_map=lambda _: spawn)
+        else:
+            kind = next((t for t in objects.values() if t in PERSON_TYPE_WEIGHTS), None)
+            spawn = (person_spawn_map(terrain.terrain, terrain.elevation, self.lkp, kind)
+                     if kind else None)
+        # The map the drone searches by and the operator sees: this kind of person's own
+        # map when known, else the general one.
+        if spawn is not None:
+            self.probability_map = normalize([[w if (x, y) in visible else 0.0
+                                               for x, w in enumerate(row)]
+                                              for y, row in enumerate(spawn)])
+        else:
+            self.probability_map = build_probability_map(terrain.terrain, terrain.elevation, self.lkp)
         self.mission = Mission(self.terrain.terrain, objects, probability=self.probability_map)
         self.log(f"Objects placed: {objects}")
 
@@ -152,6 +177,34 @@ class Simulation:
         self.drone.speed = 0.0
         self._update_altitude(None)
         self._handle_action(self.mission.look(self.drone.pos))
+
+    def mountain_edge(self, reachable: set) -> set:
+        """Mountain tiles right next to tiles the drone can fly to."""
+        edge = set()
+        for x, y in reachable:
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    n = (x + dx, y + dy)
+                    if (self.terrain.in_bounds(n)
+                            and self.terrain.terrain[n[1]][n[0]] in BLOCKING_TILES):
+                        edge.add(n)
+        return edge
+
+    def _lookout_for(self, poi: tuple):
+        """
+        Tile to fly to for a close look at poi: poi itself, or, if it is on a
+        mountain the drone can't fly over, the reachable tile next to it nearest
+        the drone. None if there is no such tile.
+        """
+        x, y = poi
+        if self.terrain.terrain[y][x] not in BLOCKING_TILES:
+            return poi
+        around = [(x + dx, y + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+                  if (dx or dy) and (x + dx, y + dy) in self.home_routes]
+        if not around:
+            return None
+        here = self.drone.pos
+        return min(around, key=lambda t: max(abs(t[0] - here[0]), abs(t[1] - here[1])))
 
     def regenerate(self):
         """Generate a new random map and start a new mission on it."""
@@ -298,6 +351,8 @@ class Simulation:
             return
         if self.outcome in BATTERY_OUTCOMES or self.landed:   # landed or went down: nothing moves
             return
+        if self.outcome is None:   # the clock stops once the person is found
+            self.elapsed += dt
         altitude_before = self.drone.altitude
         self._update_route(dt)
         self._turn(dt)
@@ -444,6 +499,8 @@ class Simulation:
             self.log(f"Arrived at {route.goal}. Steps: {len(route.history)}  Replans: {route.replans}")
             if self.returning_home and self.drone.pos == self.start:
                 self._land_home()
+            elif self.look_at is not None:
+                self._look_at_mountain()
             elif not self._continue_operator_queue():
                 self._handle_action(self.mission.on_arrival(self.drone.pos))
         elif route.state == STUCK:
@@ -485,6 +542,20 @@ class Simulation:
                 f'Speed: {speed:.1f} tiles/s', f'Altitude: {self.drone.altitude:.0f} m',
                 f'Battery: {self.battery.percent:.0f}%{self._battery_note()}')
 
+    @property
+    def elapsed_hours(self) -> float:
+        """Mission time so far, in hours (real time: 3600 seconds is one hour)."""
+        return self.elapsed / 3600
+
+    def person_label(self):
+        """What kind of person the mission is searching for, e.g. "Hiker", or None."""
+        if self.mission is None:
+            return None
+        for kind in self.mission.objects.values():
+            if is_person(kind):
+                return PERSON_LABELS.get(kind, "Person")
+        return None
+
     def _battery_note(self) -> str:
         """What the battery row says after the percentage."""
         if self.outcome == OUTCOME_LOW_BATTERY:
@@ -509,6 +580,7 @@ class Simulation:
         exploration flights keep their speed into the next leg.
         """
         self.drone.route = None
+        self.look_at = None   # a new flight cancels any pending look at a mountain tile
         if tile == self.drone.pos:
             return True
 
@@ -534,7 +606,16 @@ class Simulation:
         # Try a few candidates per frame; the rest get their turn next frame.
         candidates = [t for t in m.search_candidates(self.drone.pos) if t not in self.unreachable]
         for tile in candidates[:10]:
-            if self._fly_to(tile):
+            if self.terrain.terrain[tile[1]][tile[0]] in BLOCKING_TILES:
+                # Can't fly onto a mountain, but someone on its edge can be seen from beside it.
+                lookout = self._lookout_for(tile)
+                if lookout is not None and self._fly_to(lookout, stops_there=True):
+                    self.look_at = tile
+                    self.log(f"Checking mountain tile {tile} from {lookout}")
+                    if not self.drone.moving:   # already beside it
+                        self._look_at_mountain()
+                    return
+            elif self._fly_to(tile):
                 self.log(f"Exploring toward {tile}")
                 return
             self.unreachable.add(tile)   # don't try it again, but don't count it as searched
@@ -542,6 +623,15 @@ class Simulation:
         if len(candidates) <= 10:
             self.coverage_done = True
             self.log("Search area fully covered.")
+
+    def _look_at_mountain(self):
+        """Arrived beside a mountain tile: turn to face it and scan."""
+        tile, self.look_at = self.look_at, None
+        self.mission.heading = heading_toward(self.drone.pos, tile)
+        self.mission.last_step = None
+        self._handle_action(self.mission.look(self.drone.pos))
+        if tile not in self.mission.searched:   # still hidden (e.g. behind another mountain): skip it
+            self.unreachable.add(tile)
 
     def _route_failed(self):
         if self.current_target in self.area_tiles and self.mission.operator_target == self.current_target:
@@ -564,13 +654,15 @@ class Simulation:
                 if self.outcome is None:
                     self.outcome = OUTCOME_FOUND
                 self.returning_home = False
-                self.log(f"PERSON FOUND at {action[1]}")
+                self.log(f"PERSON FOUND ({self.mission.objects.get(action[1])}) at {action[1]}")
                 return
 
             if kind == "investigate":
                 poi = action[1]
                 self.log(f"Investigating {poi}")
-                if not self._fly_to(poi, stops_there=True):
+                lookout = self._lookout_for(poi)
+                self.mission.inspect_from = lookout
+                if lookout is None or not self._fly_to(lookout, stops_there=True):
                     action = self.mission.poi_unreachable()
                     continue
                 if not self.drone.moving:   # already on the POI

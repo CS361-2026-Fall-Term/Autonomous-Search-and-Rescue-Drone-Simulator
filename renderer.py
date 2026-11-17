@@ -163,8 +163,10 @@ class Renderer:
         self.loading_font = make_font(round(14 * self.ui_scale))
 
         icon_h = self.tile_h * ICON_HEIGHT_TILES
+        person = load_icon("missing_person.png", icon_h)
         self.obj_images = {
-            "PERSON": load_icon("missing_person.png", icon_h),
+            "PERSON": person, "CLIMBER": person, "HIKER": person,
+            "SWIMMER": person, "TOURIST": person,
             "ANIMAL": load_icon("animal.png", icon_h),
             "ROCK": load_icon("rock.png", icon_h * 0.8),
         }
@@ -250,7 +252,9 @@ class Renderer:
             pygame.draw.rect(self.screen, HOVER_COLOR, self.tile_rect(self.hovered), 1)
 
         self.panel.draw(self.screen, None if lkp else sim.status(), self.fps, sim.paused,
-                        self.show_hidden_objects, self.views, self.mouse_pos, waiting_for_lkp=lkp)
+                        self.show_hidden_objects, self.views, self.mouse_pos, waiting_for_lkp=lkp,
+                        person=None if lkp else sim.person_label(),
+                        elapsed_hours=None if lkp else sim.elapsed_hours)
 
     # --- Map picture (cached) ---
 

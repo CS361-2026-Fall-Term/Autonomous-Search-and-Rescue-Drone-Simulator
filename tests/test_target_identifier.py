@@ -14,6 +14,7 @@ from target_identifier import (
     classify,
     scan,
     get_pois,
+    is_person,
 )
 
 
@@ -297,7 +298,7 @@ def test_place_objects_counts():
     grid = make_empty_grid(width=10, height=10)
     objects = place_objects(grid, {"PERSON": 1, "ANIMAL": 3, "ROCK": 2}, seed=1)
     types = list(objects.values())
-    assert types.count("PERSON") == 1
+    assert sum(is_person(t) for t in types) == 1   # "PERSON" becomes one kind of person
     assert types.count("ANIMAL") == 3
     assert types.count("ROCK") == 2
 

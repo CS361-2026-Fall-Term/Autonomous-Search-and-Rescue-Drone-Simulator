@@ -1,0 +1,320 @@
+"""Tests for the four kinds of missing person and where they spawn."""
+
+from collections import Counter
+
+import config
+from mission import Mission
+from probability import person_spawn_map
+from simulation import Simulation
+from target_identifier import (EMPTY, TREE, WATER, SAND, MOUNTAIN, MOUNTAIN_TOP, BLOCKING_TILES,
+                               PERSON_TYPE_WEIGHTS, place_objects, is_person, find_person,
+                               person_weight, elevation_weight, terrain_weight)
+
+LOW, HIGH = config.MIN_ELEVATION, config.MAX_ELEVATION
+
+
+def mixed_map():
+    """
+    Columns from low to high ground: water, sand, grass, trees, mountain, mountain top.
+    Returns (grid, elevation), both indexed [y][x].
+    """
+    row = [WATER] * 3 + [SAND] * 2 + [EMPTY] * 3 + [TREE] * 3 + [MOUNTAIN] * 3 + [MOUNTAIN_TOP] * 2
+    heights = [-35, -32, -30, -20, -15, 0, 5, 10, 15, 20, 25, 40, 45, 50, 65, 70]
+    return [list(row) for _ in range(10)], [list(heights) for _ in range(10)]
+
+
+def spawn_counts(kind, runs=300):
+    """Terrain each kind lands on over many placements, with no last known position."""
+    grid, elevation = mixed_map()
+    tiles = Counter()
+    for seed in range(runs):
+        objects = place_objects(grid, {kind: 1}, seed=seed, people_on_mountains=True,
+                                spawn_map=lambda k: person_spawn_map(grid, elevation, None, k))
+        (pos, placed), = objects.items()
+        assert placed == kind
+        tiles[grid[pos[1]][pos[0]]] += 1
+    return tiles
+
+
+def on_mountains(tiles):
+    return tiles[MOUNTAIN] + tiles[MOUNTAIN_TOP]
+
+
+# --- Where each kind spawns ---
+
+def test_person_placeholder_becomes_a_kind():
+    grid, _ = mixed_map()
+    kinds = {t for seed in range(50)
+             for t in place_objects(grid, {"PERSON": 1}, seed=seed).values()}
+    assert kinds <= set(PERSON_TYPE_WEIGHTS)
+    assert len(kinds) > 1
+
+
+def test_climbers_are_mostly_on_mountains():
+    tiles = spawn_counts("CLIMBER")
+    assert on_mountains(tiles) > 0.6 * sum(tiles.values())
+
+
+def test_hikers_go_on_mountains_but_less_than_climbers():
+    hikers, climbers = spawn_counts("HIKER"), spawn_counts("CLIMBER")
+    assert on_mountains(hikers) > 0
+    assert on_mountains(hikers) < on_mountains(climbers)
+    assert tiles_on(hikers, TREE, EMPTY) > tiles_on(hikers, WATER, SAND)
+
+
+def tiles_on(tiles, *codes):
+    return sum(tiles[c] for c in codes)
+
+
+def test_swimmers_favor_water_and_low_ground():
+    tiles = spawn_counts("SWIMMER")
+    assert tiles_on(tiles, WATER, SAND) > 0.7 * sum(tiles.values())
+
+
+def test_everyone_can_be_on_a_mountain():
+    grid, elevation = mixed_map()
+    for kind in PERSON_TYPE_WEIGHTS:
+        weights = person_spawn_map(grid, elevation, None, kind)
+        assert weights[0][12] > 0       # a MOUNTAIN tile
+        assert weights[0][15] > 0       # a MOUNTAIN_TOP tile
+
+
+def test_mountain_chance_ranks_climber_hiker_normal_swimmer():
+    grid, elevation = mixed_map()
+    peak = {k: person_spawn_map(grid, elevation, None, k)[0][14] for k in PERSON_TYPE_WEIGHTS}
+    assert peak["CLIMBER"] > peak["HIKER"] > peak["TOURIST"] > peak["SWIMMER"]
+
+
+# --- Elevation ---
+
+def test_elevation_weight_peaks_at_each_kinds_favorite_height():
+    assert elevation_weight(0.85, "CLIMBER") == 1.0
+    assert elevation_weight(0.85, "CLIMBER") > elevation_weight(0.3, "CLIMBER")
+    assert elevation_weight(0.15, "SWIMMER") > elevation_weight(0.8, "SWIMMER")
+    assert elevation_weight(0.5, "ANIMAL") == 1.0   # not a person: no effect
+
+
+def test_height_changes_the_weight_on_the_same_terrain():
+    grid = [[MOUNTAIN]]
+    assert person_weight(grid, (0, 0), "CLIMBER", 0.9) > person_weight(grid, (0, 0), "CLIMBER", 0.5)
+    assert person_weight(grid, (0, 0), "CLIMBER") == terrain_weight(MOUNTAIN, "CLIMBER")
+
+
+def test_climbers_get_farther_up_mountains_from_the_lkp():
+    """Climbers cross mountain tiles cheaply, so the far peak loses less to distance."""
+    grid, elevation = mixed_map()
+    lkp = (6, 5)    # on open ground
+    climber = person_spawn_map(grid, elevation, lkp, "CLIMBER")
+    tourist = person_spawn_map(grid, elevation, lkp, "TOURIST")
+    near, far = (11, 5), (15, 5)
+    assert climber[5][far[0]] / climber[5][near[0]] > tourist[5][far[0]] / tourist[5][near[0]]
+
+
+# --- Placement rules ---
+
+def test_only_people_are_placed_on_mountains():
+    grid, _ = mixed_map()
+    for seed in range(30):
+        objects = place_objects(grid, {"CLIMBER": 1, "ANIMAL": 5, "ROCK": 5},
+                                seed=seed, people_on_mountains=True)
+        for (x, y), kind in objects.items():
+            if grid[y][x] in BLOCKING_TILES:
+                assert is_person(kind)
+
+
+def test_people_stay_off_mountains_unless_allowed():
+    grid, _ = mixed_map()
+    for seed in range(30):
+        (pos, _), = place_objects(grid, {"CLIMBER": 1}, seed=seed).items()
+        assert grid[pos[1]][pos[0]] not in BLOCKING_TILES
+
+
+def test_probability_map_is_used():
+    grid, _ = mixed_map()
+    probability = [[0.0] * 16 for _ in range(10)]
+    probability[5][7] = 1.0   # only one tile possible
+    for seed in range(20):
+        objects = place_objects(grid, {"TOURIST": 1}, seed=seed, probability=probability)
+        assert list(objects) == [(7, 5)]
+
+
+def test_zero_weight_everywhere_falls_back_to_any_tile():
+    grid, _ = mixed_map()
+    probability = [[0.0] * 16 for _ in range(10)]
+    objects = place_objects(grid, {"HIKER": 1}, seed=1, probability=probability)
+    assert list(objects.values()) == ["HIKER"]
+
+
+# --- Finding them ---
+
+def test_every_kind_counts_as_found():
+    for kind in PERSON_TYPE_WEIGHTS:
+        assert is_person(kind)
+        assert find_person([((2, 2), kind, 100)]) == (2, 2)
+    assert not is_person("ANIMAL")
+
+
+def test_mission_reports_the_kind():
+    grid = [[EMPTY] * 5 for _ in range(5)]
+    mission = Mission(grid, {(2, 3): "SWIMMER"})
+    assert mission.look((2, 2)) == ("found", (2, 3))
+    assert mission.known[(2, 3)] == "SWIMMER"
+    assert mission.status()[0].startswith("Swimmer found")
+
+
+def test_drone_finds_a_climber_on_a_mountain_by_looking_from_beside_it():
+    """The climber is on a mountain the drone can't fly over, half hidden by trees."""
+    sim = Simulation(9, 9, speed=2.0, seed=0, log=lambda *_: None, acceleration=None)
+    terrain = [[EMPTY] * 9 for _ in range(9)]
+    for y in range(9):
+        terrain[y][6] = terrain[y][7] = terrain[y][8] = MOUNTAIN
+    terrain[0][1] = TREE                       # only an UNKNOWN from the start tile
+    sim.terrain.terrain = terrain
+    sim.new_mission({(6, 0): "CLIMBER"})
+    for _ in range(64 * 20):
+        sim.update(1 / 64)
+        if sim.mission.found:
+            break
+    assert sim.mission.found == (6, 0)
+    assert terrain[sim.drone.pos[1]][sim.drone.pos[0]] not in BLOCKING_TILES
+
+
+# --- Sidebar: who we're looking for, and time elapsed ---
+
+def test_simulation_names_the_kind_of_person():
+    sim = Simulation(7, 7, seed=0, log=lambda *_: None)
+    assert sim.person_label() is None           # no mission yet
+    sim.terrain.terrain = [[EMPTY] * 7 for _ in range(7)]
+    sim.new_mission({(6, 6): "HIKER"})
+    assert sim.person_label() == "Hiker"
+
+
+def test_elapsed_time_counts_real_seconds_as_hours():
+    sim = Simulation(7, 7, seed=0, log=lambda *_: None)
+    sim.terrain.terrain = [[EMPTY] * 7 for _ in range(7)]
+    sim.new_mission({(6, 6): "HIKER"})
+    sim.coverage_done = True                    # hover, so the hiker isn't found and the clock runs
+    for _ in range(90 * 4):
+        sim.update(1 / 4)                       # 90 seconds
+    assert abs(sim.elapsed_hours - 90 / 3600) < 1e-9
+
+
+def test_clock_stops_once_the_person_is_found_and_restarts_each_mission():
+    sim = Simulation(7, 7, seed=0, log=lambda *_: None)
+    sim.terrain.terrain = [[EMPTY] * 7 for _ in range(7)]
+    sim.new_mission({(0, 3): "TOURIST"})         # in view at the start: found right away
+    sim.update(10.0)
+    assert sim.elapsed == 0.0
+    sim.new_mission({(6, 6): "TOURIST"})
+    sim.update(0.25)
+    assert sim.elapsed == 0.25
+
+
+def test_hours_are_shown_with_decimals():
+    from sidebar import format_hours
+    assert format_hours(0.0) == "0.000 h"
+    assert format_hours(43 / 3600) == "0.012 h"
+    assert format_hours(1.5) == "1.50 h"
+
+
+
+# --- The map the drone searches by ---
+
+def test_drone_searches_with_the_missing_persons_own_map():
+    import math
+    from probability import normalize
+    for seed in range(8):
+        sim = Simulation(30, 24, seed=seed, log=lambda *_: None)
+        sim.post_lkp_setup((15, 12))
+        kind = next(t for t in sim.mission.objects.values() if is_person(t))
+        expected = normalize(person_spawn_map(sim.terrain.terrain, sim.terrain.elevation,
+                                              sim.lkp, kind))
+        prob = sim.probability_map
+        assert sim.mission.probability is prob          # same map drawn and searched
+        assert math.isclose(sum(map(sum, prob)), 1.0)
+        # Same shape as the person's spawn map wherever the person could be.
+        (px, py), = [p for p, t in sim.mission.objects.items() if is_person(t)]
+        assert prob[py][px] > 0
+        ratio = prob[py][px] / expected[py][px]
+        for y in range(0, 24, 5):
+            for x in range(0, 30, 5):
+                if prob[y][x] > 0:
+                    assert math.isclose(prob[y][x], expected[y][x] * ratio, rel_tol=1e-9)
+
+
+def test_climber_map_puts_more_weight_on_mountains_than_the_general_map():
+    from probability import build_probability_map
+    grid, elevation = mixed_map()
+    sim = Simulation(16, 10, seed=0, log=lambda *_: None)
+    sim.terrain.terrain, sim.terrain.elevation = grid, elevation
+    sim.new_mission({(13, 0): "CLIMBER"})
+    general = build_probability_map(grid, elevation, None)
+    mountain = lambda m: sum(m[y][x] for y in range(10) for x in range(11, 16))
+    assert mountain(sim.probability_map) > mountain(general)
+
+
+def test_unknown_kind_keeps_the_general_map():
+    sim = Simulation(7, 7, seed=0, log=lambda *_: None)
+    sim.terrain.terrain = [[EMPTY] * 7 for _ in range(7)]
+    sim.new_mission({(6, 6): "PERSON"})
+    from probability import build_probability_map
+    assert sim.probability_map == build_probability_map(sim.terrain.terrain,
+                                                        sim.terrain.elevation, sim.lkp)
+
+
+def test_exploring_checks_mountain_edges_and_finds_a_climber_there():
+    """Nothing points the drone at the climber: exploring has to check the mountain edge."""
+    sim = Simulation(9, 9, speed=2.0, seed=0, log=lambda *_: None, acceleration=None)
+    terrain = [[EMPTY] * 9 for _ in range(9)]
+    for y in range(9):
+        terrain[y][7] = terrain[y][8] = MOUNTAIN
+    sim.terrain.terrain = terrain
+    sim.new_mission({(7, 8): "CLIMBER"})
+    for _ in range(64 * 120):
+        sim.update(1 / 64)
+        if sim.mission.found:
+            break
+    assert sim.mission.found == (7, 8)
+
+
+def test_sidebar_rows_never_overlap_their_labels():
+    import os
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    import pygame
+    from sidebar import Sidebar
+    pygame.init()
+
+    class Recording(pygame.Surface):
+        """A real surface that remembers where each picture (e.g. a line of text) was drawn."""
+        def blit(self, image, dest, *args, **kwargs):
+            self.drawn.append(image.get_rect(topleft=getattr(dest, "topleft", dest)))
+            return super().blit(image, dest, *args, **kwargs)
+
+    panel = Sidebar(250, 800)
+    status = ("Searching", "Position: (12, 30)", "Map searched: 5%", "Speed: 3.0 tiles/s",
+              "Altitude: 60 m", "Battery: 90%")
+    row_y = panel.detail_rows[0] + panel.px(12)
+    for person in ("Mountain climber", "A very long target description indeed"):
+        surface = Recording((250, 800))
+        surface.drawn = []
+        panel._draw_status(surface, status, False, person, 0.01)
+        texts = sorted((r for r in surface.drawn
+                        if abs(r.centery - row_y) <= 1 and r.left > panel.pad + panel.px(20)),
+                       key=lambda r: r.left)
+        value, label = texts[0], texts[-1]
+        assert value.right <= label.left          # value and "Target" label don't touch
+        assert label.right <= panel.rect.width
+
+
+def test_start_screen_text_stays_inside_the_sidebar():
+    import os
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    import pygame
+    from sidebar import Sidebar
+    pygame.init()
+    panel = Sidebar(250, 800)
+    surface = pygame.Surface((800, 800))
+    surface.fill((0, 0, 0))
+    panel._draw_status(surface, None, True)
+    beyond = pygame.surfarray.array3d(surface)[panel.rect.width:, :, :]
+    assert beyond.max() == 0                      # nothing drawn past the panel's edge
