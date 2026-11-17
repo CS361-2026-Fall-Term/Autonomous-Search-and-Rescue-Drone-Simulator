@@ -27,7 +27,7 @@ from probability import tile_score
 
 # How each kind of person is named on screen.
 PERSON_LABELS = {"CLIMBER": "Mountain climber", "HIKER": "Hiker",
-                 "SWIMMER": "Swimmer", "NORMAL": "Person", "PERSON": "Person"}
+                 "SWIMMER": "Swimmer", "TOURIST": "Tourist", "PERSON": "Person"}
 
 
 class Mission:

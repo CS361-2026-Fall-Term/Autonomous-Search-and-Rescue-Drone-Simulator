@@ -166,7 +166,7 @@ class Renderer:
         person = load_icon("missing_person.png", icon_h)
         self.obj_images = {
             "PERSON": person, "CLIMBER": person, "HIKER": person,
-            "SWIMMER": person, "NORMAL": person,
+            "SWIMMER": person, "TOURIST": person,
             "ANIMAL": load_icon("animal.png", icon_h),
             "ROCK": load_icon("rock.png", icon_h * 0.8),
         }

@@ -67,7 +67,7 @@ PERSON_TYPE_WEIGHTS = {
     "CLIMBER": {EMPTY: 0.6, TREE: 0.6, SAND: 0.3, WATER: 0.1, MOUNTAIN: 3.0, MOUNTAIN_TOP: 2.5},
     "HIKER":   {EMPTY: 1.2, TREE: 1.5, SAND: 0.6, WATER: 0.2, MOUNTAIN: 1.0, MOUNTAIN_TOP: 0.4},
     "SWIMMER": {EMPTY: 0.4, TREE: 0.2, SAND: 1.5, WATER: 3.0, MOUNTAIN: 0.05, MOUNTAIN_TOP: 0.02},
-    "NORMAL":  {EMPTY: 1.0, TREE: 1.2, SAND: 0.8, WATER: 0.5, MOUNTAIN: 0.2, MOUNTAIN_TOP: 0.05},
+    "TOURIST": {EMPTY: 1.0, TREE: 1.2, SAND: 0.8, WATER: 0.5, MOUNTAIN: 0.2, MOUNTAIN_TOP: 0.05},
 }
 
 # Height each kind of person prefers: (favorite height, spread), both as a share of the
@@ -76,7 +76,7 @@ PERSON_ELEVATION = {
     "CLIMBER": (0.85, 0.25),
     "HIKER":   (0.55, 0.30),
     "SWIMMER": (0.15, 0.20),
-    "NORMAL":  (0.35, 0.30),
+    "TOURIST": (0.35, 0.30),
 }
 PERSON_TYPES = set(PERSON_TYPE_WEIGHTS) | {"PERSON"}
 
@@ -449,7 +449,7 @@ def place_objects(grid, counts: dict = None, exclude=(), seed=None, probability=
     Args:
         grid: Rows of tile codes or Tile objects, indexed grid[y][x].
         counts: How many of each type, e.g. {"PERSON": 1, "ANIMAL": 3}.
-            "PERSON" becomes a random kind of person (CLIMBER, HIKER, SWIMMER, NORMAL);
+            "PERSON" becomes a random kind of person (CLIMBER, HIKER, SWIMMER, TOURIST);
             a kind can also be asked for directly, e.g. {"SWIMMER": 1}.
         exclude: Positions (x, y) to keep free, e.g. the drone's start.
         seed: Optional seed so the same layout can be reproduced.

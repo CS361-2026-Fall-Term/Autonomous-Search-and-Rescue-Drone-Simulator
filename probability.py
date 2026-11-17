@@ -30,7 +30,7 @@ PERSON_TRAVERSAL = {
     "CLIMBER": {MOUNTAIN: 1.2, MOUNTAIN_TOP: 2.0},
     "HIKER":   {MOUNTAIN: 1.6, MOUNTAIN_TOP: 3.5, TREE: 1.2},
     "SWIMMER": {WATER: 1.0, MOUNTAIN: 3.0, MOUNTAIN_TOP: 8.0},
-    "NORMAL":  {},
+    "TOURIST": {},
 }
 
 def tree_density(grid, pos: tuple) -> float:

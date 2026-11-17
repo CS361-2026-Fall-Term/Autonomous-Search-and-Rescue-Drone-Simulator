@@ -82,7 +82,7 @@ def test_everyone_can_be_on_a_mountain():
 def test_mountain_chance_ranks_climber_hiker_normal_swimmer():
     grid, elevation = mixed_map()
     peak = {k: person_spawn_map(grid, elevation, None, k)[0][14] for k in PERSON_TYPE_WEIGHTS}
-    assert peak["CLIMBER"] > peak["HIKER"] > peak["NORMAL"] > peak["SWIMMER"]
+    assert peak["CLIMBER"] > peak["HIKER"] > peak["TOURIST"] > peak["SWIMMER"]
 
 
 # --- Elevation ---
@@ -105,9 +105,9 @@ def test_climbers_get_farther_up_mountains_from_the_lkp():
     grid, elevation = mixed_map()
     lkp = (6, 5)    # on open ground
     climber = person_spawn_map(grid, elevation, lkp, "CLIMBER")
-    normal = person_spawn_map(grid, elevation, lkp, "NORMAL")
+    tourist = person_spawn_map(grid, elevation, lkp, "TOURIST")
     near, far = (11, 5), (15, 5)
-    assert climber[5][far[0]] / climber[5][near[0]] > normal[5][far[0]] / normal[5][near[0]]
+    assert climber[5][far[0]] / climber[5][near[0]] > tourist[5][far[0]] / tourist[5][near[0]]
 
 
 # --- Placement rules ---
@@ -134,7 +134,7 @@ def test_probability_map_is_used():
     probability = [[0.0] * 16 for _ in range(10)]
     probability[5][7] = 1.0   # only one tile possible
     for seed in range(20):
-        objects = place_objects(grid, {"NORMAL": 1}, seed=seed, probability=probability)
+        objects = place_objects(grid, {"TOURIST": 1}, seed=seed, probability=probability)
         assert list(objects) == [(7, 5)]
 
 
@@ -202,10 +202,10 @@ def test_elapsed_time_counts_real_seconds_as_hours():
 def test_clock_stops_once_the_person_is_found_and_restarts_each_mission():
     sim = Simulation(7, 7, seed=0, log=lambda *_: None)
     sim.terrain.terrain = [[EMPTY] * 7 for _ in range(7)]
-    sim.new_mission({(0, 3): "NORMAL"})         # in view at the start: found right away
+    sim.new_mission({(0, 3): "TOURIST"})         # in view at the start: found right away
     sim.update(10.0)
     assert sim.elapsed == 0.0
-    sim.new_mission({(6, 6): "NORMAL"})
+    sim.new_mission({(6, 6): "TOURIST"})
     sim.update(0.25)
     assert sim.elapsed == 0.25
 
