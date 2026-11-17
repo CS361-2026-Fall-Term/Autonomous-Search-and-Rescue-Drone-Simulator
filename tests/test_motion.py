@@ -1,4 +1,5 @@
 from motion import (lerp, lerp_point, HEADING_ANGLES, angle_difference, turn_toward,
+                    ease_angle, look_ahead_angle,
                     cone_weights, fade_toward, beam_brightness, BEAM_FAR)
 from target_identifier import get_fov_cells, DIRECTIONS
 
@@ -113,3 +114,64 @@ def test_beam_is_brightest_near_drone_and_dims_with_distance():
     assert abs(beam_brightness(6) - BEAM_FAR) < 1e-9
     values = [beam_brightness(d / 2) for d in range(2, 13)]
     assert values == sorted(values, reverse=True)
+
+
+# --- Easing turns and looking ahead ---
+
+def test_ease_angle_moves_fast_then_settles():
+    first = ease_angle(0, 90, 0.016, 0.06, 10000)
+    assert 0 < first < 90
+    angle = 0
+    for _ in range(60):                        # one second at 60 fps
+        angle = ease_angle(angle, 90, 1 / 60, 0.06, 10000)
+    assert angle == 90
+
+
+def test_ease_angle_respects_max_rate():
+    assert ease_angle(0, 90, 0.1, 0.01, 100) == 10
+
+
+def test_ease_angle_takes_the_short_way_across_zero():
+    angle = ease_angle(10, 300, 0.016, 0.06, 10000)   # 70 degrees clockwise, not 290 the long way
+    assert 300 < angle < 360 or angle < 10
+
+
+def test_look_ahead_angle_sees_the_corner_coming():
+    # at (0.5, 0) heading east to (1, 0), then the route turns south to (1, 1)
+    angle = look_ahead_angle([(0.5, 0), (1, 0), (1, 1)], 1.2)
+    assert 270 < angle < 360                   # between east (0) and south (270)
+
+
+def test_look_ahead_angle_needs_a_path():
+    assert look_ahead_angle([(0, 0)], 1.0) is None
+
+
+# --- Smooth drawn cone ---
+
+def test_smooth_cone_covers_the_same_tiles_as_the_tile_cone():
+    from motion import cone_field
+    for heading in ["E", "NE", "N", "SW"]:
+        field = cone_field((10, 10), HEADING_ANGLES[heading], 0, 0, 21, 21, detail=1)
+        smooth = {(x, y) for y in range(21) for x in range(21) if field[y, x] > 0.5}
+        tiles = {cell for cell, w in cone_weights((10, 10), HEADING_ANGLES[heading], (21, 21)).items()
+                 if w > 0.5}
+        assert smooth == tiles
+
+
+def test_smooth_cone_edge_is_anti_aliased_not_blocky():
+    from motion import cone_field
+    field = cone_field((10, 10), 30, 0, 0, 21, 21, detail=6)
+    partial = ((field > 0.05) & (field < 0.5)).sum()
+    assert partial > 0                         # soft edge pixels exist
+    assert field.max() <= 1.0 and field.min() >= 0.0
+
+
+def test_fade_field_matches_fade_toward():
+    import numpy as np
+    from motion import fade_field
+    current = np.array([0.0, 1.0, 0.5])
+    target = np.array([1.0, 0.0, 0.5])
+    faded = fade_field(current, target, 0.05)
+    assert abs(faded[0] - fade_toward(0.0, 1.0, 0.05)) < 1e-9
+    assert abs(faded[1] - fade_toward(1.0, 0.0, 0.05)) < 1e-9
+    assert faded[2] == 0.5
