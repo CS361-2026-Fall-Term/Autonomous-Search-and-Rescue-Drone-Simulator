@@ -1,0 +1,179 @@
+"""Tests for the four kinds of missing person and where they spawn."""
+
+from collections import Counter
+
+import config
+from mission import Mission
+from probability import person_spawn_map
+from simulation import Simulation
+from target_identifier import (EMPTY, TREE, WATER, SAND, MOUNTAIN, MOUNTAIN_TOP, BLOCKING_TILES,
+                               PERSON_TYPE_WEIGHTS, place_objects, is_person, find_person,
+                               person_weight, elevation_weight, terrain_weight)
+
+LOW, HIGH = config.MIN_ELEVATION, config.MAX_ELEVATION
+
+
+def mixed_map():
+    """
+    Columns from low to high ground: water, sand, grass, trees, mountain, mountain top.
+    Returns (grid, elevation), both indexed [y][x].
+    """
+    row = [WATER] * 3 + [SAND] * 2 + [EMPTY] * 3 + [TREE] * 3 + [MOUNTAIN] * 3 + [MOUNTAIN_TOP] * 2
+    heights = [-35, -32, -30, -20, -15, 0, 5, 10, 15, 20, 25, 40, 45, 50, 65, 70]
+    return [list(row) for _ in range(10)], [list(heights) for _ in range(10)]
+
+
+def spawn_counts(kind, runs=300):
+    """Terrain each kind lands on over many placements, with no last known position."""
+    grid, elevation = mixed_map()
+    tiles = Counter()
+    for seed in range(runs):
+        objects = place_objects(grid, {kind: 1}, seed=seed, people_on_mountains=True,
+                                spawn_map=lambda k: person_spawn_map(grid, elevation, None, k))
+        (pos, placed), = objects.items()
+        assert placed == kind
+        tiles[grid[pos[1]][pos[0]]] += 1
+    return tiles
+
+
+def on_mountains(tiles):
+    return tiles[MOUNTAIN] + tiles[MOUNTAIN_TOP]
+
+
+# --- Where each kind spawns ---
+
+def test_person_placeholder_becomes_a_kind():
+    grid, _ = mixed_map()
+    kinds = {t for seed in range(50)
+             for t in place_objects(grid, {"PERSON": 1}, seed=seed).values()}
+    assert kinds <= set(PERSON_TYPE_WEIGHTS)
+    assert len(kinds) > 1
+
+
+def test_climbers_are_mostly_on_mountains():
+    tiles = spawn_counts("CLIMBER")
+    assert on_mountains(tiles) > 0.6 * sum(tiles.values())
+
+
+def test_hikers_go_on_mountains_but_less_than_climbers():
+    hikers, climbers = spawn_counts("HIKER"), spawn_counts("CLIMBER")
+    assert on_mountains(hikers) > 0
+    assert on_mountains(hikers) < on_mountains(climbers)
+    assert tiles_on(hikers, TREE, EMPTY) > tiles_on(hikers, WATER, SAND)
+
+
+def tiles_on(tiles, *codes):
+    return sum(tiles[c] for c in codes)
+
+
+def test_swimmers_favor_water_and_low_ground():
+    tiles = spawn_counts("SWIMMER")
+    assert tiles_on(tiles, WATER, SAND) > 0.7 * sum(tiles.values())
+
+
+def test_everyone_can_be_on_a_mountain():
+    grid, elevation = mixed_map()
+    for kind in PERSON_TYPE_WEIGHTS:
+        weights = person_spawn_map(grid, elevation, None, kind)
+        assert weights[0][12] > 0       # a MOUNTAIN tile
+        assert weights[0][15] > 0       # a MOUNTAIN_TOP tile
+
+
+def test_mountain_chance_ranks_climber_hiker_normal_swimmer():
+    grid, elevation = mixed_map()
+    peak = {k: person_spawn_map(grid, elevation, None, k)[0][14] for k in PERSON_TYPE_WEIGHTS}
+    assert peak["CLIMBER"] > peak["HIKER"] > peak["NORMAL"] > peak["SWIMMER"]
+
+
+# --- Elevation ---
+
+def test_elevation_weight_peaks_at_each_kinds_favorite_height():
+    assert elevation_weight(0.85, "CLIMBER") == 1.0
+    assert elevation_weight(0.85, "CLIMBER") > elevation_weight(0.3, "CLIMBER")
+    assert elevation_weight(0.15, "SWIMMER") > elevation_weight(0.8, "SWIMMER")
+    assert elevation_weight(0.5, "ANIMAL") == 1.0   # not a person: no effect
+
+
+def test_height_changes_the_weight_on_the_same_terrain():
+    grid = [[MOUNTAIN]]
+    assert person_weight(grid, (0, 0), "CLIMBER", 0.9) > person_weight(grid, (0, 0), "CLIMBER", 0.5)
+    assert person_weight(grid, (0, 0), "CLIMBER") == terrain_weight(MOUNTAIN, "CLIMBER")
+
+
+def test_climbers_get_farther_up_mountains_from_the_lkp():
+    """Climbers cross mountain tiles cheaply, so the far peak loses less to distance."""
+    grid, elevation = mixed_map()
+    lkp = (6, 5)    # on open ground
+    climber = person_spawn_map(grid, elevation, lkp, "CLIMBER")
+    normal = person_spawn_map(grid, elevation, lkp, "NORMAL")
+    near, far = (11, 5), (15, 5)
+    assert climber[5][far[0]] / climber[5][near[0]] > normal[5][far[0]] / normal[5][near[0]]
+
+
+# --- Placement rules ---
+
+def test_only_people_are_placed_on_mountains():
+    grid, _ = mixed_map()
+    for seed in range(30):
+        objects = place_objects(grid, {"CLIMBER": 1, "ANIMAL": 5, "ROCK": 5},
+                                seed=seed, people_on_mountains=True)
+        for (x, y), kind in objects.items():
+            if grid[y][x] in BLOCKING_TILES:
+                assert is_person(kind)
+
+
+def test_people_stay_off_mountains_unless_allowed():
+    grid, _ = mixed_map()
+    for seed in range(30):
+        (pos, _), = place_objects(grid, {"CLIMBER": 1}, seed=seed).items()
+        assert grid[pos[1]][pos[0]] not in BLOCKING_TILES
+
+
+def test_probability_map_is_used():
+    grid, _ = mixed_map()
+    probability = [[0.0] * 16 for _ in range(10)]
+    probability[5][7] = 1.0   # only one tile possible
+    for seed in range(20):
+        objects = place_objects(grid, {"NORMAL": 1}, seed=seed, probability=probability)
+        assert list(objects) == [(7, 5)]
+
+
+def test_zero_weight_everywhere_falls_back_to_any_tile():
+    grid, _ = mixed_map()
+    probability = [[0.0] * 16 for _ in range(10)]
+    objects = place_objects(grid, {"HIKER": 1}, seed=1, probability=probability)
+    assert list(objects.values()) == ["HIKER"]
+
+
+# --- Finding them ---
+
+def test_every_kind_counts_as_found():
+    for kind in PERSON_TYPE_WEIGHTS:
+        assert is_person(kind)
+        assert find_person([((2, 2), kind, 100)]) == (2, 2)
+    assert not is_person("ANIMAL")
+
+
+def test_mission_reports_the_kind():
+    grid = [[EMPTY] * 5 for _ in range(5)]
+    mission = Mission(grid, {(2, 3): "SWIMMER"})
+    assert mission.look((2, 2)) == ("found", (2, 3))
+    assert mission.known[(2, 3)] == "SWIMMER"
+    assert mission.status()[0].startswith("Swimmer found")
+
+
+def test_drone_finds_a_climber_on_a_mountain_by_looking_from_beside_it():
+    """The climber is on a mountain the drone can't fly over, half hidden by trees."""
+    sim = Simulation(9, 9, speed=2.0, seed=0, log=lambda *_: None, acceleration=None)
+    terrain = [[EMPTY] * 9 for _ in range(9)]
+    for y in range(9):
+        terrain[y][6] = terrain[y][7] = terrain[y][8] = MOUNTAIN
+    terrain[0][1] = TREE                       # only an UNKNOWN from the start tile
+    sim.terrain.terrain = terrain
+    sim.new_mission({(6, 0): "CLIMBER"})
+    for _ in range(64 * 20):
+        sim.update(1 / 64)
+        if sim.mission.found:
+            break
+    assert sim.mission.found == (6, 0)
+    assert terrain[sim.drone.pos[1]][sim.drone.pos[0]] not in BLOCKING_TILES

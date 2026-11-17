@@ -10,7 +10,8 @@ Both grids are indexed [y][x], like the rest of the project.
 import math
 import heapq
 import config
-from target_identifier import MOUNTAIN_TOP,MOUNTAIN, EMPTY, TREE, WATER, SAND, BLOCKING_TILES, get_cell, get_grid_size
+from target_identifier import (MOUNTAIN_TOP, MOUNTAIN, EMPTY, TREE, WATER, SAND, BLOCKING_TILES,
+                               get_cell, get_grid_size, person_weight)
 
 # How each factor changes a tile's weight. 1.0 would mean no change.
 WATER_FACTOR = 0.1        # a person is unlikely to be in water
@@ -22,6 +23,15 @@ TREE_BONUS = 0.3
 DISTANCE_WEIGHT = 0.1     # how much travel distance counts against a tile when ranking
 TILE_OBSCURITY_WEIGHT = {MOUNTAIN_TOP: 1.25, MOUNTAIN:1.25, TREE:1.5, EMPTY:1, WATER: 1.15, SAND:0.95}
 TILE_TRAVERSAL_WEIGHT = {MOUNTAIN_TOP: 5,MOUNTAIN:2.0, TREE:1.5, EMPTY:1, WATER: 2.5, SAND:1}
+
+# How hard each kind of person finds each terrain to cross, where it differs from
+# TILE_TRAVERSAL_WEIGHT. Climbers get up mountains easily, swimmers cross water easily.
+PERSON_TRAVERSAL = {
+    "CLIMBER": {MOUNTAIN: 1.2, MOUNTAIN_TOP: 2.0},
+    "HIKER":   {MOUNTAIN: 1.6, MOUNTAIN_TOP: 3.5, TREE: 1.2},
+    "SWIMMER": {WATER: 1.0, MOUNTAIN: 3.0, MOUNTAIN_TOP: 8.0},
+    "NORMAL":  {},
+}
 
 def tree_density(grid, pos: tuple) -> float:
     """Fraction (0 to 1) of the tiles in the 3x3 block around pos that are trees."""
@@ -42,11 +52,14 @@ def tree_density(grid, pos: tuple) -> float:
 
 
 
-def travel_distances(grid, lkp: tuple) -> list:
+def travel_distances(grid, lkp: tuple, costs: dict = None) -> list:
     """
     Return dist[y][x], the cheapest walking cost from lkp to each tile,
     using TILE_TRAVERSAL_WEIGHT. With no lkp, every tile is distance 0.
+    costs: optional {tile: cost} that replaces some of TILE_TRAVERSAL_WEIGHT
+        (e.g. PERSON_TRAVERSAL for one kind of person).
     """
+    costs = costs or {}
     width, height = get_grid_size(grid)
     if lkp is None:
         return [[0.0] * width for _ in range(height)]
@@ -79,8 +92,8 @@ def travel_distances(grid, lkp: tuple) -> list:
             current_tile = get_cell(grid,(x, y))
             # Average the movement costs of the two tiles.
             movement_cost = (
-                traversal_weight(current_tile)
-                + traversal_weight(next_tile)
+                costs.get(current_tile, traversal_weight(current_tile))
+                + costs.get(next_tile, traversal_weight(next_tile))
             ) / 2
             new_dist = current_dist + movement_cost * step_length
             if new_dist < distances[ny][nx]:
@@ -186,3 +199,30 @@ def tile_score(probability, tile: tuple, pos: tuple) -> float:
     """Value of searching tile from pos: its probability, discounted by travel distance."""
     distance = max(abs(tile[0] - pos[0]), abs(tile[1] - pos[1]))
     return probability[tile[1]][tile[0]] / (1 + DISTANCE_WEIGHT * distance)
+
+
+def person_spawn_map(grid, elevation, lkp, person_type: str) -> list:
+    """
+    Where one kind of person is likely to be: weights[y][x] (not normalized).
+
+    Used to place the person, not by the drone (the drone doesn't know what kind
+    of person it is looking for, so it searches with build_probability_map).
+
+    Each tile is scaled by:
+        distance    walking distance from the lkp, with this kind's PERSON_TRAVERSAL costs
+        terrain     PERSON_TYPE_WEIGHTS for this kind
+        elevation   PERSON_ELEVATION: how close the tile is to this kind's favorite height
+    """
+    width, height = get_grid_size(grid)
+    low, high = config.MIN_ELEVATION, config.MAX_ELEVATION
+    distances = travel_distances(grid, lkp, PERSON_TRAVERSAL.get(person_type))
+    weights = [[0.0] * width for _ in range(height)]
+    for y in range(height):
+        for x in range(width):
+            if math.isinf(distances[y][x]):
+                continue
+            share = (elevation[y][x] - low) / (high - low) if high > low else 0.0
+            share = max(0.0, min(1.0, share))
+            weights[y][x] = (math.exp(-distances[y][x] / DISTANCE_SCALE)
+                             * person_weight(grid, (x, y), person_type, share))
+    return weights

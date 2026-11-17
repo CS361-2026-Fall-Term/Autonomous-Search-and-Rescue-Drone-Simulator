@@ -660,7 +660,9 @@ def test_person_is_always_placed_where_the_drone_can_reach():
         sim.post_lkp_setup((25, 20))
         reachable = sim.terrain.reachable_from(sim.drone.pos)
         assert len(reachable) > 500
-        assert all(pos in reachable for pos in sim.mission.objects)
+        # People may also be on a mountain tile right next to where the drone can fly.
+        visible = reachable | sim.mountain_edge(reachable)
+        assert all(pos in visible for pos in sim.mission.objects)
 
 
 def test_simulation_waits_safely_for_last_known_position():

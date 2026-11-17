@@ -15,9 +15,9 @@ from config import (MAP_WIDTH, MAP_HEIGHT, DRONE_SPEED, DRONE_ACCELERATION, DRON
                     CRUISE_HEIGHT, ALTITUDE_SMOOTHING, MIN_CLEARANCE, BATTERY_CAPACITY)
 from mission import Mission
 from motion import lerp_point, HEADING_ANGLES, ease_angle, look_ahead_angle
-from probability import build_probability_map
+from probability import build_probability_map, person_spawn_map
 from rover import Rover, SUCCESS, STUCK
-from target_identifier import place_objects
+from target_identifier import place_objects, BLOCKING_TILES
 from world import TerrainMap
 
 # How a mission ended (Simulation.outcome). None while the mission is still running.
@@ -140,11 +140,16 @@ class Simulation:
         self.probability_map = build_probability_map(self.terrain.terrain, self.terrain.elevation,self.lkp)
         if objects is None:
             # Only where the drone can get to, or the person could never be found.
+            # People can also be on the edge of a mountain range, where the drone can still see them.
             reachable = self.terrain.reachable_from(self.drone.pos)
+            visible = reachable | self.mountain_edge(reachable)
             cut_off = [(x, y) for y in range(self.terrain.height) for x in range(self.terrain.width)
-                       if (x, y) not in reachable]
-            objects = place_objects(self.terrain.terrain, exclude=[self.drone.pos] + cut_off,
-                                    seed=self.rng.randrange(2**32), probability=self.probability_map)
+                       if (x, y) not in visible]
+            terrain = self.terrain
+            objects = place_objects(
+                terrain.terrain, exclude=[self.drone.pos] + cut_off,
+                seed=self.rng.randrange(2**32), people_on_mountains=True,
+                spawn_map=lambda kind: person_spawn_map(terrain.terrain, terrain.elevation, self.lkp, kind))
         self.mission = Mission(self.terrain.terrain, objects, probability=self.probability_map)
         self.log(f"Objects placed: {objects}")
 
@@ -152,6 +157,34 @@ class Simulation:
         self.drone.speed = 0.0
         self._update_altitude(None)
         self._handle_action(self.mission.look(self.drone.pos))
+
+    def mountain_edge(self, reachable: set) -> set:
+        """Mountain tiles right next to tiles the drone can fly to."""
+        edge = set()
+        for x, y in reachable:
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    n = (x + dx, y + dy)
+                    if (self.terrain.in_bounds(n)
+                            and self.terrain.terrain[n[1]][n[0]] in BLOCKING_TILES):
+                        edge.add(n)
+        return edge
+
+    def _lookout_for(self, poi: tuple):
+        """
+        Tile to fly to for a close look at poi: poi itself, or, if it is on a
+        mountain the drone can't fly over, the reachable tile next to it nearest
+        the drone. None if there is no such tile.
+        """
+        x, y = poi
+        if self.terrain.terrain[y][x] not in BLOCKING_TILES:
+            return poi
+        around = [(x + dx, y + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+                  if (dx or dy) and (x + dx, y + dy) in self.home_routes]
+        if not around:
+            return None
+        here = self.drone.pos
+        return min(around, key=lambda t: max(abs(t[0] - here[0]), abs(t[1] - here[1])))
 
     def regenerate(self):
         """Generate a new random map and start a new mission on it."""
@@ -564,13 +597,15 @@ class Simulation:
                 if self.outcome is None:
                     self.outcome = OUTCOME_FOUND
                 self.returning_home = False
-                self.log(f"PERSON FOUND at {action[1]}")
+                self.log(f"PERSON FOUND ({self.mission.objects.get(action[1])}) at {action[1]}")
                 return
 
             if kind == "investigate":
                 poi = action[1]
                 self.log(f"Investigating {poi}")
-                if not self._fly_to(poi, stops_there=True):
+                lookout = self._lookout_for(poi)
+                self.mission.inspect_from = lookout
+                if lookout is None or not self._fly_to(lookout, stops_there=True):
                     action = self.mission.poi_unreachable()
                     continue
                 if not self.drone.moving:   # already on the POI

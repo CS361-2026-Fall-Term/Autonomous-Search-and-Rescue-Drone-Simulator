@@ -21,8 +21,13 @@ from target_identifier import (
     get_grid_size,
     get_visibility,
     DETECT_THRESHOLD,
+    is_person,
 )
 from probability import tile_score
+
+# How each kind of person is named on screen.
+PERSON_LABELS = {"CLIMBER": "Mountain climber", "HIKER": "Hiker",
+                 "SWIMMER": "Swimmer", "NORMAL": "Person", "PERSON": "Person"}
 
 
 class Mission:
@@ -45,6 +50,7 @@ class Mission:
         self.current_poi = None      # POI the drone is flying to
         self.investigated = set()    # POIs already checked or unreachable
         self.operator_target = None  # tile the operator sent the drone to
+        self.inspect_from = None     # tile next to current_poi to look from, when the POI is on a mountain
 
         self.known = {}              # (x, y) -> best reported type so far
         self.last_fov = []           # cells in the most recent scan
@@ -111,16 +117,17 @@ class Mission:
             self.operator_target = None
             return self.start_next()
 
-        if self.current_poi is not None and pos == self.current_poi:
+        if self.current_poi is not None and pos in (self.current_poi, self.inspect_from):
             poi = self.current_poi
             self.current_poi = None
+            self.inspect_from = None
             self.investigated.add(poi)
 
             reported = inspect(self.grid, self.objects, pos, poi)
             if reported is not None:
                 self.known[poi] = reported
 
-            if reported == "PERSON":
+            if is_person(reported):
                 return self._mark_found(poi)
             return ("cleared", poi, reported)
 
@@ -151,6 +158,7 @@ class Mission:
             poi = self.queue.pop(0)
             if poi not in self.investigated:
                 self.current_poi = poi
+                self.inspect_from = None   # the simulation sets it if the POI is on a mountain
                 return ("investigate", poi)
         return None
 
@@ -169,7 +177,8 @@ class Mission:
     def status(self) -> tuple:
         """Short text for the screen and the % of the map searched."""
         if self.found is not None:
-            return (f"Person found at {self.found}!", str("{:.2f}".format(self.percent_searched)))
+            kind = PERSON_LABELS.get(self.objects.get(self.found), "Person")
+            return (f"{kind} found at {self.found}!", str("{:.2f}".format(self.percent_searched)))
         if self.current_poi is not None:
             return (f"Investigating {self.current_poi}", str("{:.2f}".format(self.percent_searched)))
         if self.operator_target is not None:
@@ -196,7 +205,7 @@ class Mission:
 
     def _mark_found(self, pos: tuple):
         self.found = pos
-        self.known[pos] = "PERSON"
+        self.known[pos] = self.objects.get(pos, "PERSON")
         self.queue = []
         self.current_poi = None
         self.operator_target = None

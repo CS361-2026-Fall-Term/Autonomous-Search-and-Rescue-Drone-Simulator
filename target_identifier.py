@@ -60,6 +60,64 @@ COMPASS = ["E", "SE", "S", "SW", "W", "NW", "N", "NE"]
 
 DEFAULT_OBJECT_COUNTS = {"PERSON": 1, "ANIMAL": 3, "ROCK": 3}
 
+# Kinds of missing person. "PERSON" in counts is replaced by one of these at random.
+# Bigger number = this kind of person is more likely to be on that terrain.
+# Everyone can be on a mountain; climbers and hikers are much likelier to be.
+PERSON_TYPE_WEIGHTS = {
+    "CLIMBER": {EMPTY: 0.6, TREE: 0.6, SAND: 0.3, WATER: 0.1, MOUNTAIN: 3.0, MOUNTAIN_TOP: 2.5},
+    "HIKER":   {EMPTY: 1.2, TREE: 1.5, SAND: 0.6, WATER: 0.2, MOUNTAIN: 1.0, MOUNTAIN_TOP: 0.4},
+    "SWIMMER": {EMPTY: 0.4, TREE: 0.2, SAND: 1.5, WATER: 3.0, MOUNTAIN: 0.05, MOUNTAIN_TOP: 0.02},
+    "NORMAL":  {EMPTY: 1.0, TREE: 1.2, SAND: 0.8, WATER: 0.5, MOUNTAIN: 0.2, MOUNTAIN_TOP: 0.05},
+}
+
+# Height each kind of person prefers: (favorite height, spread), both as a share of the
+# elevation range (0 = lowest ground, 1 = highest peak). A wider spread cares less about height.
+PERSON_ELEVATION = {
+    "CLIMBER": (0.85, 0.25),
+    "HIKER":   (0.55, 0.30),
+    "SWIMMER": (0.15, 0.20),
+    "NORMAL":  (0.35, 0.30),
+}
+PERSON_TYPES = set(PERSON_TYPE_WEIGHTS) | {"PERSON"}
+
+
+def is_person(obj_type) -> bool:
+    """True for any kind of missing person."""
+    return obj_type in PERSON_TYPES
+
+
+def terrain_weight(tile: int, person_type: str) -> float:
+    """How likely this kind of person is to be on this terrain. Big mountains count as mountains."""
+    table = PERSON_TYPE_WEIGHTS.get(person_type)
+    if table is None:
+        return 1.0
+    if tile in BLOCKING_TILES and tile not in table:
+        tile = MOUNTAIN
+    return table.get(tile, table[EMPTY])
+
+
+def elevation_weight(height: float, person_type: str) -> float:
+    """
+    How likely this kind of person is to be at this height (0 to 1): 1 at their
+    favorite height, falling off smoothly (a bell curve) above and below it.
+    height is a share of the elevation range (0 = lowest, 1 = highest).
+    """
+    if person_type not in PERSON_ELEVATION:
+        return 1.0
+    favorite, spread = PERSON_ELEVATION[person_type]
+    return math.exp(-0.5 * ((height - favorite) / spread) ** 2)
+
+
+def person_weight(grid, pos: tuple, person_type: str, height: float = None) -> float:
+    """
+    How likely this kind of person is to be on pos, from its terrain and,
+    if height is given (0 to 1), its elevation.
+    """
+    weight = terrain_weight(get_cell(grid, pos), person_type)
+    if height is not None:
+        weight *= elevation_weight(height, person_type)
+    return weight
+
 
 def get_cell(grid, pos: tuple) -> int:
     """Return the tile code at (x, y). Works with ints or Tile objects."""
@@ -378,20 +436,28 @@ def get_pois(detections: list) -> list:
 def find_person(detections: list):
     """Return the (x, y) of an identified person, or None."""
     for pos, reported_type, visibility in detections:
-        if reported_type == "PERSON":
+        if is_person(reported_type):
             return pos
     return None
 
 
-def place_objects(grid, counts: dict = None, exclude=(), seed=None, probability=None) -> dict:
+def place_objects(grid, counts: dict = None, exclude=(), seed=None, probability=None,
+                  spawn_map=None, people_on_mountains: bool = False) -> dict:
     """
-    Randomly place objects on tiles that are not mountains.
+    Randomly place objects.
 
     Args:
         grid: Rows of tile codes or Tile objects, indexed grid[y][x].
         counts: How many of each type, e.g. {"PERSON": 1, "ANIMAL": 3}.
+            "PERSON" becomes a random kind of person (CLIMBER, HIKER, SWIMMER, NORMAL);
+            a kind can also be asked for directly, e.g. {"SWIMMER": 1}.
         exclude: Positions (x, y) to keep free, e.g. the drone's start.
         seed: Optional seed so the same layout can be reproduced.
+        probability: Optional probability[y][x], scaled by each kind's terrain weights.
+        spawn_map: Optional function kind -> weights[y][x] for that kind of person.
+            Used instead of probability when given (see probability.person_spawn_map).
+        people_on_mountains: People may also be placed on mountain tiles.
+            Animals and rocks never are.
 
     Returns:
         Dict mapping (x, y) to object type.
@@ -403,46 +469,38 @@ def place_objects(grid, counts: dict = None, exclude=(), seed=None, probability=
     width, height = get_grid_size(grid)
     exclude = set(exclude)
 
-    free_cells = [
-        (x, y)
-        for y in range(height)
-        for x in range(width)
-        if get_cell(grid, (x, y)) not in BLOCKING_TILES and (x, y) not in exclude
-    ]
+    open_cells = [(x, y) for y in range(height) for x in range(width)
+                  if (x, y) not in exclude]
+    free_cells = [c for c in open_cells if get_cell(grid, c) not in BLOCKING_TILES]
+    person_cells = open_cells if people_on_mountains else free_cells
     total = sum(counts.values())
-    if total > len(free_cells):
+    people = sum(c for t, c in counts.items() if is_person(t))
+    if total - people > len(free_cells) or total > len(person_cells):
         raise ValueError("Not enough free tiles to place all objects")
 
-    if probability is not None and counts.get("Person", 0) > 0:
-        weights = [probability[y][x] for x, y in free_cells]
-
-        if sum(weights) <= 0:
-            raise ValueError("No valid cells have positive probability")
-
-        person_cell = rng.choices(
-            free_cells,
-            weights=weights,
-            k=1
-        )[0]
-        
-        free_cells.remove(person_cell)
-
-    else:
-        person_cell = None
-
-    # Randomly select positions for remaining objects
-    chosen = rng.sample(free_cells, total - (1 if person_cell else 0))
-
     objects = {}
-    i = 0
-
+    others = []
     for obj_type, count in counts.items():
         for _ in range(count):
-            if obj_type == "Person" and person_cell is not None:
-                objects[person_cell] = obj_type
-                person_cell = None
+            if not is_person(obj_type):
+                others.append(obj_type)
+                continue
+            kind = rng.choice(sorted(PERSON_TYPE_WEIGHTS)) if obj_type == "PERSON" else obj_type
+            cells = [c for c in person_cells if c not in objects]
+            if spawn_map is not None:
+                weights_map = spawn_map(kind)
+                weights = [weights_map[y][x] for x, y in cells]
             else:
-                objects[chosen[i]] = obj_type
-                i += 1
+                weights = [person_weight(grid, c, kind)
+                           * (probability[c[1]][c[0]] if probability is not None else 1.0)
+                           for c in cells]
+            if sum(weights) <= 0:
+                weights = None   # nowhere likely: fall back to any allowed tile
+            objects[rng.choices(cells, weights=weights, k=1)[0]] = kind
 
+    free_cells = [c for c in free_cells if c not in objects]
+    if len(others) > len(free_cells):
+        raise ValueError("Not enough free tiles to place all objects")
+    for cell, obj_type in zip(rng.sample(free_cells, len(others)), others):
+        objects[cell] = obj_type
     return objects
