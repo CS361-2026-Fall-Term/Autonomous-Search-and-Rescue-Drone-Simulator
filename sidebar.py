@@ -251,12 +251,16 @@ class Sidebar:
         px, pad = self.px, self.pad
         inner = self.rect.width - 2 * pad
         if waiting_for_lkp:
-            surface.blit(self.text("Set the last known position", self.headline_font, BLUE),
-                         (pad, self.headline_y))
-            for i, line in enumerate(("Click the map where the person",
-                                      "was last seen to start searching.")):
-                surface.blit(self.text(line, self.body_font, SECONDARY),
-                             (pad, self.detail_rows[0] + px(4) + i * px(22)))
+            # Wrapped to the panel's width, so nothing runs onto the map.
+            title = self._wrap("Set the last known position", self.headline_font, inner)
+            for i, line in enumerate(title):
+                surface.blit(self.text(line, self.headline_font, BLUE),
+                             (pad, self.headline_y + i * self.headline_line_h))
+            top = self.headline_y + len(title) * self.headline_line_h + px(10)
+            hint = self._wrap("Click the map where the person was last seen to start searching.",
+                              self.body_font, inner, max_lines=4)
+            for i, line in enumerate(hint):
+                surface.blit(self.text(line, self.body_font, SECONDARY), (pad, top + i * px(22)))
             return
 
         headline, *details = status
@@ -264,7 +268,7 @@ class Sidebar:
             surface.blit(self.text(line, self.headline_font, TEXT),
                          (pad, self.headline_y + i * self.headline_line_h))
         values = [detail.split(": ", 1)[-1] for detail in details]   # position, searched, speed, altitude, battery
-        rows = [("person", "Looking for", person or "Unknown")]
+        rows = [("person", "Target", person or "Unknown")]
         rows += zip(("pin", "search", "speed", "altitude"),
                     ("Position", "Searched", "Speed", "Altitude"), values)
         if elapsed_hours is not None:
@@ -272,9 +276,12 @@ class Sidebar:
         for y, (icon, label, value) in zip(self.detail_rows, rows):
             center_y = y + px(12)
             self._icon(surface, icon, (pad + px(10), center_y), SECONDARY)
-            value_text = self.text(value, self.body_font, TEXT)
-            surface.blit(value_text, value_text.get_rect(midleft=(pad + px(36), center_y)))
+            # The value gets the room the label leaves, so the two never run into each other
+            # (fonts differ between computers). A value too long for that is shortened with "…".
             label_text = self.text(label, self.small_font, SECONDARY)
+            room = inner - px(36) - label_text.get_width() - px(8)
+            value_text = self.text(self._fit(value, self.body_font, room), self.body_font, TEXT)
+            surface.blit(value_text, value_text.get_rect(midleft=(pad + px(36), center_y)))
             surface.blit(label_text, label_text.get_rect(midright=(self.rect.width - pad, center_y)))
 
         # Progress bar under "Searched", like Google's linear progress indicator.

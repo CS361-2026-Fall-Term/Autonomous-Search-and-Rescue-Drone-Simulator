@@ -275,3 +275,46 @@ def test_exploring_checks_mountain_edges_and_finds_a_climber_there():
         if sim.mission.found:
             break
     assert sim.mission.found == (7, 8)
+
+
+def test_sidebar_rows_never_overlap_their_labels():
+    import os
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    import pygame
+    from sidebar import Sidebar
+    pygame.init()
+
+    class Recording(pygame.Surface):
+        """A real surface that remembers where each picture (e.g. a line of text) was drawn."""
+        def blit(self, image, dest, *args, **kwargs):
+            self.drawn.append(image.get_rect(topleft=getattr(dest, "topleft", dest)))
+            return super().blit(image, dest, *args, **kwargs)
+
+    panel = Sidebar(250, 800)
+    status = ("Searching", "Position: (12, 30)", "Map searched: 5%", "Speed: 3.0 tiles/s",
+              "Altitude: 60 m", "Battery: 90%")
+    row_y = panel.detail_rows[0] + panel.px(12)
+    for person in ("Mountain climber", "A very long target description indeed"):
+        surface = Recording((250, 800))
+        surface.drawn = []
+        panel._draw_status(surface, status, False, person, 0.01)
+        texts = sorted((r for r in surface.drawn
+                        if abs(r.centery - row_y) <= 1 and r.left > panel.pad + panel.px(20)),
+                       key=lambda r: r.left)
+        value, label = texts[0], texts[-1]
+        assert value.right <= label.left          # value and "Target" label don't touch
+        assert label.right <= panel.rect.width
+
+
+def test_start_screen_text_stays_inside_the_sidebar():
+    import os
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    import pygame
+    from sidebar import Sidebar
+    pygame.init()
+    panel = Sidebar(250, 800)
+    surface = pygame.Surface((800, 800))
+    surface.fill((0, 0, 0))
+    panel._draw_status(surface, None, True)
+    beyond = pygame.surfarray.array3d(surface)[panel.rect.width:, :, :]
+    assert beyond.max() == 0                      # nothing drawn past the panel's edge
