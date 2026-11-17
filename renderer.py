@@ -252,7 +252,9 @@ class Renderer:
             pygame.draw.rect(self.screen, HOVER_COLOR, self.tile_rect(self.hovered), 1)
 
         self.panel.draw(self.screen, None if lkp else sim.status(), self.fps, sim.paused,
-                        self.show_hidden_objects, self.views, self.mouse_pos, waiting_for_lkp=lkp)
+                        self.show_hidden_objects, self.views, self.mouse_pos, waiting_for_lkp=lkp,
+                        person=None if lkp else sim.person_label(),
+                        elapsed_hours=None if lkp else sim.elapsed_hours)
 
     # --- Map picture (cached) ---
 

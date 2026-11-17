@@ -13,11 +13,11 @@ from battery import Battery, routes_home
 from config import (MAP_WIDTH, MAP_HEIGHT, DRONE_SPEED, DRONE_ACCELERATION, DRONE_SENSOR_RADIUS,
                     TURN_SPEED, TURN_SMOOTHING, LOOK_AHEAD, REST_TIME, EQUAL_SPEED_ALL_DIRECTIONS,
                     CRUISE_HEIGHT, ALTITUDE_SMOOTHING, MIN_CLEARANCE, BATTERY_CAPACITY)
-from mission import Mission
+from mission import Mission, PERSON_LABELS
 from motion import lerp_point, HEADING_ANGLES, ease_angle, look_ahead_angle
 from probability import build_probability_map, person_spawn_map
 from rover import Rover, SUCCESS, STUCK
-from target_identifier import place_objects, BLOCKING_TILES
+from target_identifier import place_objects, BLOCKING_TILES, is_person
 from world import TerrainMap
 
 # How a mission ended (Simulation.outcome). None while the mission is still running.
@@ -111,7 +111,8 @@ class Simulation:
         self.home_routes = {}        # tile -> (distance home in tiles, metres climbed on the way)
         self.returning_home = False  # low battery: flying back to the start tile
         self.landed = False          # person found, then the drone flew home and landed
-        self.outcome = None          # how the mission ended (OUTCOME_*), None while running     # how the mission ended (OUTCOME_*), None while running
+        self.outcome = None          # how the mission ended (OUTCOME_*), None while running
+        self.elapsed = 0.0           # seconds of mission time (stops when paused or once the mission ends)
     # --- Mission setup ---
 
     def new_mission(self, objects: dict = None):
@@ -134,6 +135,7 @@ class Simulation:
         self.returning_home = False
         self.landed = False
         self.outcome = None
+        self.elapsed = 0.0
         self.home_routes = routes_home(
             self.grid, self.start, math.sqrt(2) if EQUAL_SPEED_ALL_DIRECTIONS else 1.0,
             altitude=self.terrain.clearance_altitude)
@@ -331,6 +333,8 @@ class Simulation:
             return
         if self.outcome in BATTERY_OUTCOMES or self.landed:   # landed or went down: nothing moves
             return
+        if self.outcome is None:   # the clock stops once the person is found
+            self.elapsed += dt
         altitude_before = self.drone.altitude
         self._update_route(dt)
         self._turn(dt)
@@ -517,6 +521,20 @@ class Simulation:
         return (text, f'Position: {self.drone.pos}', f'Map searched: {percent}%',
                 f'Speed: {speed:.1f} tiles/s', f'Altitude: {self.drone.altitude:.0f} m',
                 f'Battery: {self.battery.percent:.0f}%{self._battery_note()}')
+
+    @property
+    def elapsed_hours(self) -> float:
+        """Mission time so far, in hours (real time: 3600 seconds is one hour)."""
+        return self.elapsed / 3600
+
+    def person_label(self):
+        """What kind of person the mission is searching for, e.g. "Hiker", or None."""
+        if self.mission is None:
+            return None
+        for kind in self.mission.objects.values():
+            if is_person(kind):
+                return PERSON_LABELS.get(kind, "Person")
+        return None
 
     def _battery_note(self) -> str:
         """What the battery row says after the percentage."""

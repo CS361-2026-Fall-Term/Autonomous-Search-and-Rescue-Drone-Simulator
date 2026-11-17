@@ -177,3 +177,41 @@ def test_drone_finds_a_climber_on_a_mountain_by_looking_from_beside_it():
             break
     assert sim.mission.found == (6, 0)
     assert terrain[sim.drone.pos[1]][sim.drone.pos[0]] not in BLOCKING_TILES
+
+
+# --- Sidebar: who we're looking for, and time elapsed ---
+
+def test_simulation_names_the_kind_of_person():
+    sim = Simulation(7, 7, seed=0, log=lambda *_: None)
+    assert sim.person_label() is None           # no mission yet
+    sim.terrain.terrain = [[EMPTY] * 7 for _ in range(7)]
+    sim.new_mission({(6, 6): "HIKER"})
+    assert sim.person_label() == "Hiker"
+
+
+def test_elapsed_time_counts_real_seconds_as_hours():
+    sim = Simulation(7, 7, seed=0, log=lambda *_: None)
+    sim.terrain.terrain = [[EMPTY] * 7 for _ in range(7)]
+    sim.new_mission({(6, 6): "HIKER"})
+    sim.coverage_done = True                    # hover, so the hiker isn't found and the clock runs
+    for _ in range(90 * 4):
+        sim.update(1 / 4)                       # 90 seconds
+    assert abs(sim.elapsed_hours - 90 / 3600) < 1e-9
+
+
+def test_clock_stops_once_the_person_is_found_and_restarts_each_mission():
+    sim = Simulation(7, 7, seed=0, log=lambda *_: None)
+    sim.terrain.terrain = [[EMPTY] * 7 for _ in range(7)]
+    sim.new_mission({(0, 3): "NORMAL"})         # in view at the start: found right away
+    sim.update(10.0)
+    assert sim.elapsed == 0.0
+    sim.new_mission({(6, 6): "NORMAL"})
+    sim.update(0.25)
+    assert sim.elapsed == 0.25
+
+
+def test_hours_are_shown_with_decimals():
+    from sidebar import format_hours
+    assert format_hours(0.0) == "0.000 h"
+    assert format_hours(43 / 3600) == "0.012 h"
+    assert format_hours(1.5) == "1.50 h"

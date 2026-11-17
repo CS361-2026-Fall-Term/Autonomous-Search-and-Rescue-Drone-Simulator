@@ -31,7 +31,7 @@ AMBER = (249, 171, 0)          # battery: low
 RED = (217, 48, 37)            # battery: nearly empty
 WINDOW_BG = (38, 40, 43)       # around the map when it doesn't fill the window
 SHADOW_PX = 8                  # soft shadow the panel casts over the map
-MIN_HEIGHT = 724               # points: the panel's controls need this much height
+MIN_HEIGHT = 728               # points: the panel's controls need this much height
 
 LAYERS = [                     # (view name, key, label), in key order
     ("elevation", "1", "Elevation colors"),
@@ -73,6 +73,11 @@ def battery_color(percent: float) -> tuple:
     return RED
 
 
+def format_hours(hours: float) -> str:
+    """Hours with decimals, e.g. 0.012 h after 43 seconds, 1.50 h after an hour and a half."""
+    return f"{hours:.3f} h" if hours < 1 else f"{hours:.2f} h"
+
+
 def make_font(size: int, medium: bool = False) -> pygame.font.Font:
     """Roboto if installed (Google's typeface), else Segoe UI, else Arial."""
     names = ["robotomedium", "segoeuisemibold"] if medium else ["roboto", "segoeui"]
@@ -111,21 +116,21 @@ class Sidebar:
 
         self.headline_y = px(80)
         self.headline_line_h = px(21)             # the headline gets two lines, so long ones wrap
-        self.detail_rows = [px(128) + i * px(32) for i in range(5)]   # position, searched, speed, altitude, battery
-        self.divider_ys = [px(70), px(302)]
+        self.detail_rows = [px(128) + i * px(30) for i in range(7)]   # person, position, searched, speed, altitude, time, battery
+        self.divider_ys = [px(70), px(350)]
 
         # Round action buttons in a row, labels underneath (like Directions / Save / Share).
-        top, column = px(318), inner // 3
+        top, column = px(362), inner // 3
         self.button_radius = px(20)
         self.pause_rect, self.reset_rect, self.debug_rect = (
             pygame.Rect(pad + i * column, top, column, px(68)) for i in range(3))
-        self.divider_ys.append(px(402))
+        self.divider_ys.append(px(446))
 
-        self.layers_title_y = px(418)
-        row_h = px(34)
-        self.layer_rects = {name: pygame.Rect(0, px(446) + i * row_h, width, row_h)
+        self.layers_title_y = px(460)
+        row_h = px(28)
+        self.layer_rects = {name: pygame.Rect(0, px(486) + i * row_h, width, row_h)
                             for i, (name, _, _) in enumerate(LAYERS)}
-        layers_bottom = px(446) + len(LAYERS) * row_h
+        layers_bottom = px(486) + len(LAYERS) * row_h
         self.divider_ys.append(layers_bottom + px(10))
 
         self.line_h = line_h = px(18)
@@ -218,8 +223,13 @@ class Sidebar:
     # --- Changing parts (drawn every frame) ---
 
     def draw(self, surface: pygame.Surface, status, fps: float, paused: bool,
-             show_hidden: bool, views: dict, mouse_pos: tuple, waiting_for_lkp: bool):
-        self._draw_status(surface, status, waiting_for_lkp)
+             show_hidden: bool, views: dict, mouse_pos: tuple, waiting_for_lkp: bool,
+             person: str = None, elapsed_hours: float = None):
+        """
+        person: kind of person being searched for, e.g. "Hiker" (None: not shown).
+        elapsed_hours: mission time so far, in hours (None: not shown).
+        """
+        self._draw_status(surface, status, waiting_for_lkp, person, elapsed_hours)
 
         self._action(surface, self.pause_rect, "Resume" if paused else "Pause",
                      "play" if paused else "pause", mouse_pos, primary=True)
@@ -237,7 +247,7 @@ class Sidebar:
         fps_text = self.text(f"{fps:.0f} FPS", self.small_font, SECONDARY)
         surface.blit(fps_text, fps_text.get_rect(bottomright=self.fps_pos))
 
-    def _draw_status(self, surface, status, waiting_for_lkp):
+    def _draw_status(self, surface, status, waiting_for_lkp, person=None, elapsed_hours=None):
         px, pad = self.px, self.pad
         inner = self.rect.width - 2 * pad
         if waiting_for_lkp:
@@ -254,9 +264,12 @@ class Sidebar:
             surface.blit(self.text(line, self.headline_font, TEXT),
                          (pad, self.headline_y + i * self.headline_line_h))
         values = [detail.split(": ", 1)[-1] for detail in details]   # position, searched, speed, altitude, battery
-        labels = ["Position", "Searched", "Speed", "Altitude"]
-        icons = ("pin", "search", "speed", "altitude")
-        for y, icon, label, value in zip(self.detail_rows, icons, labels, values):
+        rows = [("person", "Looking for", person or "Unknown")]
+        rows += zip(("pin", "search", "speed", "altitude"),
+                    ("Position", "Searched", "Speed", "Altitude"), values)
+        if elapsed_hours is not None:
+            rows.append(("clock", "Time elapsed", format_hours(elapsed_hours)))
+        for y, (icon, label, value) in zip(self.detail_rows, rows):
             center_y = y + px(12)
             self._icon(surface, icon, (pad + px(10), center_y), SECONDARY)
             value_text = self.text(value, self.body_font, TEXT)
@@ -269,7 +282,7 @@ class Sidebar:
             fraction = float(values[1].rstrip("%")) / 100
         except ValueError:
             fraction = 0.0
-        bar = pygame.Rect(pad + px(36), self.detail_rows[1] + px(26), inner - px(36), px(4))
+        bar = pygame.Rect(pad + px(36), self.detail_rows[2] + px(26), inner - px(36), px(4))
         pygame.draw.rect(surface, BLUE_TONAL_HOVER, bar, border_radius=px(2))
         done = bar.copy()
         done.width = max(0, round(bar.width * min(fraction, 1.0)))
@@ -277,7 +290,7 @@ class Sidebar:
             pygame.draw.rect(surface, BLUE, done, border_radius=px(2))
 
         if len(values) > 4:
-            self._draw_battery(surface, values[4], self.detail_rows[4])
+            self._draw_battery(surface, values[4], self.detail_rows[len(rows)])
 
     def _draw_battery(self, surface, value, y):
         """
@@ -374,6 +387,14 @@ class Sidebar:
             pygame.draw.line(surface, color, (cx + 4 * u, cy - 4 * u), (cx + 4 * u, cy - 10 * u), w)
             pygame.draw.polygon(surface, color, [(cx + 1 * u, cy - 7 * u), (cx + 7 * u, cy - 7 * u),
                                                  (cx + 4 * u, cy - 11 * u)])
+        elif icon == "person":       # head and shoulders
+            aa_circle(surface, color, (cx, cy - 4 * u), 3.5 * u)
+            pygame.draw.ellipse(surface, color, (round(cx - 7 * u), round(cy + 1 * u), round(14 * u), round(12 * u)))
+            pygame.draw.rect(surface, SURFACE, (round(cx - 8 * u), round(cy + 8 * u), round(16 * u), round(6 * u)))
+        elif icon == "clock":
+            pygame.draw.circle(surface, color, (round(cx), round(cy)), round(8 * u), w)
+            pygame.draw.line(surface, color, (cx, cy), (cx, cy - 5 * u), w)
+            pygame.draw.line(surface, color, (cx, cy), (cx + 4 * u, cy), w)
         elif icon == "speed":
             box = pygame.Rect(0, 0, round(16 * u), round(16 * u))
             box.center = (round(cx), round(cy + 2 * u))
