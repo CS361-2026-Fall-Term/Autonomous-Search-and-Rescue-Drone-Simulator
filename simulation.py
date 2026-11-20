@@ -115,7 +115,6 @@ class Simulation:
         self.outcome = None          # how the mission ended (OUTCOME_*), None while running
         self.elapsed = 0.0           # seconds of mission time (stops when paused or once the mission ends)
         self.look_at = None          # mountain tile to turn and look at once the drone arrives beside it
-        self.elapsed_time = 0.0      # seconds elapsed in the current mission
         self.mission_summary = None  # frozen snapshot shown by the sidebar after mission end
         self.traveled_path = []      # every tile the drone entered during the mission
     # --- Mission setup ---
@@ -142,7 +141,6 @@ class Simulation:
         self.landed = False
         self.outcome = None
         self.elapsed = 0.0
-        self.elapsed_time = 0.0
         self.mission_summary = None
         self.traveled_path = [self.drone.pos]
         self.home_routes = routes_home(
@@ -217,7 +215,20 @@ class Simulation:
         self.terrain.randomize()
         self.terrain.open_start(self.start)
         self.drone.pos = self.start
+        self.drone.route = None
+        self.drone.speed = 0.0
+        self.targets = []
+        self.current_target = None
+        self.area_tiles = set()
+        self.lkp = None
+        self.probability_map = None
         self.mission = None
+        self.mission_summary = None
+        self.outcome = None
+        self.returning_home = False
+        self.landed = False
+        self.elapsed = 0.0
+        self.traveled_path = []
 
     def post_lkp_setup(self, lkp):
         self.lkp = lkp
@@ -357,11 +368,9 @@ class Simulation:
             return
         if self.mission_summary is not None:
             return
-        if self.outcome is None and not self.landed and dt > 0:
-            self.elapsed_time += dt
         if self.outcome in BATTERY_OUTCOMES or self.landed:   # landed or went down: nothing moves
             return
-        if self.outcome is None:   # the clock stops once the person is found
+        if self.outcome is None and dt > 0:   # the clock stops once the person is found
             self.elapsed += dt
         altitude_before = self.drone.altitude
         self._update_route(dt)
@@ -431,7 +440,7 @@ class Simulation:
         success = self.outcome == OUTCOME_FOUND
         self.mission_summary = {
             "battery_consumed": round(max(0.0, battery_consumed), 1),
-            "time_elapsed": self.elapsed_time,
+            "time_elapsed": self.elapsed,
             "tiles_checked": len(self.mission.searched),
             "percent_tiles_scanned": round(max(0.0, percent_scanned), 1),
             "result": "MISSION SUCCESS" if success else "MISSION FAILURE",
@@ -575,6 +584,15 @@ class Simulation:
     def elapsed_hours(self) -> float:
         """Mission time so far, in hours (real time: 3600 seconds is one hour)."""
         return self.elapsed / 3600
+
+    @property
+    def elapsed_time(self) -> float:
+        """Backward-compatible alias for mission elapsed seconds."""
+        return self.elapsed
+
+    @elapsed_time.setter
+    def elapsed_time(self, seconds: float):
+        self.elapsed = seconds
 
     def person_label(self):
         """What kind of person the mission is searching for, e.g. "Hiker", or None."""

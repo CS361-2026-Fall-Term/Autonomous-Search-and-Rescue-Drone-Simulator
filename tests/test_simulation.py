@@ -110,8 +110,12 @@ def test_regenerate_starts_a_new_mission():
     sim = make_sim()
     sim.send_drone((6, 6))
     old_mission = sim.mission
+    sim.end_mission("MISSION FOUND", "Mission finished")
+    assert sim.mission_summary is not None
     sim.regenerate()
     assert sim.mission is None                   # waits for the operator's last known position
+    assert sim.mission_summary is None           # no stale mission summary in the LKP screen
+    assert sim.lkp is None
     sim.update(1.0)                              # safe to call while waiting
     sim.post_lkp_setup((3, 3))
     assert sim.mission is not old_mission
