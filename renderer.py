@@ -242,6 +242,8 @@ class Renderer:
             self._draw_smooth_fov(sim, sim.terrain)
             if self.views["route"]:
                 self._draw_route(sim)
+            if sim.mission_summary is not None:
+                self._draw_traveled_path(sim.mission_summary["traveled_path"])
             self._draw_objects(sim.mission)
             self._draw_drone(sim)
 
@@ -250,7 +252,8 @@ class Renderer:
             pygame.draw.rect(self.screen, HOVER_COLOR, self.tile_rect(self.hovered), 1)
 
         self.panel.draw(self.screen, None if lkp else sim.status(), self.fps, sim.paused,
-                        self.show_hidden_objects, self.views, self.mouse_pos, waiting_for_lkp=lkp)
+                        self.show_hidden_objects, self.views, self.mouse_pos, waiting_for_lkp=lkp,
+                        mission_summary=sim.mission_summary)
 
     # --- Map picture (cached) ---
 
@@ -436,6 +439,21 @@ class Renderer:
             for point in turns:
                 pygame.draw.circle(self.screen, color, point, (width - 1) / 2)
         self._draw_pin(self.tile_center(route.goal))
+
+    def _draw_traveled_path(self, traveled_path):
+        """Draw the complete frozen mission route with the viewmode-six route style."""
+        if len(traveled_path) < 2:
+            return
+        points = [self.tile_center(cell) for cell in traveled_path]
+        turns = [points[0], points[-1]]
+        for a, b, c in zip(points, points[1:], points[2:]):
+            if (b[0] - a[0]) * (c[1] - b[1]) != (b[1] - a[1]) * (c[0] - b[0]):
+                turns.append(b)
+        casing = self.route_w + 2 * self.line_w
+        for color, width in ((ROUTE_CASING, casing), (ROUTE_COLOR, self.route_w)):
+            pygame.draw.lines(self.screen, color, False, points, width)
+            for point in turns:
+                pygame.draw.circle(self.screen, color, point, (width - 1) / 2)
 
     def _draw_pin(self, point: tuple):
         """Red map pin whose tip sits on point."""

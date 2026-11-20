@@ -218,8 +218,12 @@ class Sidebar:
     # --- Changing parts (drawn every frame) ---
 
     def draw(self, surface: pygame.Surface, status, fps: float, paused: bool,
-             show_hidden: bool, views: dict, mouse_pos: tuple, waiting_for_lkp: bool):
-        self._draw_status(surface, status, waiting_for_lkp)
+             show_hidden: bool, views: dict, mouse_pos: tuple, waiting_for_lkp: bool,
+             mission_summary: dict = None):
+        if mission_summary is not None:
+            self._draw_mission_summary(surface, mission_summary)
+        else:
+            self._draw_status(surface, status, waiting_for_lkp)
 
         self._action(surface, self.pause_rect, "Resume" if paused else "Pause",
                      "play" if paused else "pause", mouse_pos, primary=True)
@@ -236,6 +240,40 @@ class Sidebar:
 
         fps_text = self.text(f"{fps:.0f} FPS", self.small_font, SECONDARY)
         surface.blit(fps_text, fps_text.get_rect(bottomright=self.fps_pos))
+
+    def _draw_mission_summary(self, surface, summary: dict):
+        """Replace the live status area with a frozen mission summary."""
+        px, pad = self.px, self.pad
+        inner = self.rect.width - 2 * pad
+        surface.blit(self.text("MISSION FINISHED", self.headline_font, TEXT),
+                     (pad, self.headline_y))
+
+        elapsed = summary["time_elapsed"]
+        total_seconds = max(0, round(elapsed))
+        hours, remainder = divmod(total_seconds, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        elapsed_text = f"{hours:d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:d}:{seconds:02d}"
+        stats = [
+            ("Battery Consumed", f"{summary['battery_consumed']:.1f}%"),
+            ("Time Elapsed", elapsed_text),
+            ("Tiles Checked", str(summary["tiles_checked"])),
+            ("Tiles Scanned", f"{summary['percent_tiles_scanned']:.1f}%"),
+        ]
+        for i, (label, value) in enumerate(stats):
+            y = self.detail_rows[i] + px(4)
+            surface.blit(self.text(label, self.small_font, SECONDARY),
+                         (pad, y))
+            surface.blit(self.text(value, self.body_font, TEXT),
+                         (pad + px(120), y - px(1)))
+
+        success = summary["result"] == "MISSION SUCCESS"
+        card = pygame.Rect(pad, px(266), inner, px(26))
+        pygame.draw.rect(surface, (232, 245, 233) if success else (252, 232, 230),
+                         card, border_radius=px(6))
+        result_font = make_font(px(14), medium=True)
+        result_color = GREEN if success else RED
+        result_text = self.text(summary["result"], result_font, result_color)
+        surface.blit(result_text, result_text.get_rect(center=card.center))
 
     def _draw_status(self, surface, status, waiting_for_lkp):
         px, pad = self.px, self.pad

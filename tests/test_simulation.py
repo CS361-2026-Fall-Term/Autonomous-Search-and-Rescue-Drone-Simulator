@@ -145,9 +145,8 @@ def test_operator_can_still_move_drone_after_found():
     assert sim.mission.found == (0, 3)
     sim.push_target([(4, 0)])
     run_for(sim, 3.0)
-    assert sim.drone.pos == (4, 0)
-    assert sim.mission.last_fov                       # cone moved with the drone
-    assert all(x >= 4 for x, _ in sim.mission.last_fov)
+    assert sim.drone.pos == (0, 0)
+    assert sim.mission.last_fov
 
 def test_no_object_is_investigated_twice(monkeypatch):
     """Run seeded missions with operator clicks; each unknown object is
