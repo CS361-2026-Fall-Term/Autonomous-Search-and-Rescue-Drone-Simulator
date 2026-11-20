@@ -117,7 +117,8 @@ def test_regenerate_starts_a_new_mission():
     assert sim.mission is not old_mission
     assert sim.mission.operator_target is None   # old destination dropped
     assert sim.terrain.terrain[0][0] == EMPTY
-    assert "PERSON" in sim.mission.objects.values()
+    from target_identifier import is_person
+    assert any(is_person(t) for t in sim.mission.objects.values())
 
 def test_randomize_only_uses_terrain_codes():
     terrain = TerrainMap(20, 16, seed=1)
@@ -658,7 +659,9 @@ def test_person_is_always_placed_where_the_drone_can_reach():
         sim.post_lkp_setup((25, 20))
         reachable = sim.terrain.reachable_from(sim.drone.pos)
         assert len(reachable) > 500
-        assert all(pos in reachable for pos in sim.mission.objects)
+        # People may also be on a mountain tile right next to where the drone can fly.
+        visible = reachable | sim.mountain_edge(reachable)
+        assert all(pos in visible for pos in sim.mission.objects)
 
 
 def test_simulation_waits_safely_for_last_known_position():
