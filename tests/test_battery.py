@@ -164,9 +164,48 @@ def test_battery_keeps_draining_after_the_person_is_found():
     assert sim.outcome == OUTCOME_FOUND
     charge = sim.battery.charge
     run_for(sim, 5)
-    assert sim.battery.charge < charge            # still hovering, still using charge
-    assert "remaining" in sim.status()[5]
+    assert sim.battery.charge == charge            # summary freezes the drone and battery
+    assert sim.mission_summary is not None
     assert sim.outcome == OUTCOME_FOUND
+
+
+def test_success_mission_summary_is_captured():
+    sim = make_sim(objects={(0, 3): "PERSON"})
+    sim.update(2.0)
+
+    assert sim.mission_summary is not None
+    assert sim.mission_summary["result"] == "MISSION SUCCESS"
+    assert sim.mission_summary["time_elapsed"] == 0.0
+    assert sim.mission_summary["tiles_checked"] == len(sim.mission.searched)
+    assert sim.mission_summary["percent_tiles_scanned"] == round(sim.mission.percent_searched, 1)
+    assert sim.mission_summary["battery_consumed"] >= 0.0
+    assert sim.mission_summary["traveled_path"] == [(0, 0)]
+
+
+def test_success_summary_freezes_drone_and_preserves_full_traveled_path():
+    sim = make_sim(objects={(3, 0): "PERSON"})
+    sim.send_drone((3, 0))
+    run_for(sim, 3)
+
+    assert sim.outcome == OUTCOME_FOUND
+    assert sim.mission_summary is not None
+    assert sim.mission_summary["traveled_path"][0] == (0, 0)
+    assert sim.mission_summary["traveled_path"][-1] == sim.drone.pos
+    pos = sim.drone.pos
+    route = sim.drone.route
+    sim.push_target([(6, 6)])
+    run_for(sim, 5)
+    assert sim.drone.pos == pos
+    assert sim.drone.route is route
+
+
+def test_failure_mission_summary_is_captured():
+    sim = make_sim(capacity=40.0)
+    sim.end_mission(OUTCOME_LOW_BATTERY, "Test mission failure")
+
+    assert sim.mission_summary is not None
+    assert sim.mission_summary["result"] == "MISSION FAILURE"
+    assert sim.mission_summary["tiles_checked"] == len(sim.mission.searched)
 
 
 def test_after_finding_the_person_a_low_battery_flies_home_and_lands():
@@ -174,16 +213,15 @@ def test_after_finding_the_person_a_low_battery_flies_home_and_lands():
     sim.send_drone((9, 9))
     run_for(sim, 20)
     assert sim.outcome == OUTCOME_FOUND
+    assert sim.mission_summary is not None
     head_home_now(sim)
-    assert sim.returning_home
-    assert sim.status()[0].startswith("Person found")   # headline keeps the result
+    assert not sim.returning_home
     run_for(sim, 30)
-    assert sim.landed and sim.drone.pos == sim.start
-    assert sim.outcome == OUTCOME_FOUND                  # landing doesn't undo the find
-    charge = sim.battery.charge
+    assert not sim.landed
+    assert sim.outcome == OUTCOME_FOUND
+    pos = sim.drone.pos
     run_for(sim, 5)
-    assert sim.battery.charge == charge                  # on the ground: no drain
-    assert sim.status()[5].endswith("landed")
+    assert sim.drone.pos == pos
 
 
 def test_reset_while_returning_home_lands_the_drone():

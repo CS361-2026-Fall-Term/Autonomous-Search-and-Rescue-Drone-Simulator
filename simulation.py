@@ -115,6 +115,8 @@ class Simulation:
         self.outcome = None          # how the mission ended (OUTCOME_*), None while running
         self.elapsed = 0.0           # seconds of mission time (stops when paused or once the mission ends)
         self.look_at = None          # mountain tile to turn and look at once the drone arrives beside it
+        self.mission_summary = None  # frozen snapshot shown by the sidebar after mission end
+        self.traveled_path = []      # every tile the drone entered during the mission
     # --- Mission setup ---
 
     def new_mission(self, objects: dict = None):
@@ -139,6 +141,8 @@ class Simulation:
         self.landed = False
         self.outcome = None
         self.elapsed = 0.0
+        self.mission_summary = None
+        self.traveled_path = [self.drone.pos]
         self.home_routes = routes_home(
             self.grid, self.start, math.sqrt(2) if EQUAL_SPEED_ALL_DIRECTIONS else 1.0,
             altitude=self.terrain.clearance_altitude)
@@ -211,7 +215,20 @@ class Simulation:
         self.terrain.randomize()
         self.terrain.open_start(self.start)
         self.drone.pos = self.start
+        self.drone.route = None
+        self.drone.speed = 0.0
+        self.targets = []
+        self.current_target = None
+        self.area_tiles = set()
+        self.lkp = None
+        self.probability_map = None
         self.mission = None
+        self.mission_summary = None
+        self.outcome = None
+        self.returning_home = False
+        self.landed = False
+        self.elapsed = 0.0
+        self.traveled_path = []
 
     def post_lkp_setup(self, lkp):
         self.lkp = lkp
@@ -349,9 +366,11 @@ class Simulation:
         """Advance the simulation by dt seconds."""
         if self.mission is None:   # still waiting for the last known position
             return
+        if self.mission_summary is not None:
+            return
         if self.outcome in BATTERY_OUTCOMES or self.landed:   # landed or went down: nothing moves
             return
-        if self.outcome is None:   # the clock stops once the person is found
+        if self.outcome is None and dt > 0:   # the clock stops once the person is found
             self.elapsed += dt
         altitude_before = self.drone.altitude
         self._update_route(dt)
@@ -409,7 +428,24 @@ class Simulation:
         self.drone.route = None
         self.drone.speed = 0.0
         self.clear_targets()
+        self._capture_mission_summary()
         self.log(message)
+
+    def _capture_mission_summary(self):
+        """Freeze mission statistics at the moment the mission result is known."""
+        if self.mission_summary is not None:
+            return
+        battery_consumed = 100.0 - self.battery.percent
+        percent_scanned = getattr(self.mission, "percent_searched", 0.0)
+        success = self.outcome == OUTCOME_FOUND
+        self.mission_summary = {
+            "battery_consumed": round(max(0.0, battery_consumed), 1),
+            "time_elapsed": self.elapsed,
+            "tiles_checked": len(self.mission.searched),
+            "percent_tiles_scanned": round(max(0.0, percent_scanned), 1),
+            "result": "MISSION SUCCESS" if success else "MISSION FAILURE",
+            "traveled_path": list(self.traveled_path),
+        }
 
     def _land_home(self):
         """Back at the start tile on a low battery: land."""
@@ -423,7 +459,8 @@ class Simulation:
             self.end_mission(OUTCOME_LOW_BATTERY, "Landed at home with a low battery.")
 
     def _accepting_orders(self) -> bool:
-        if self.returning_home or self.landed or self.outcome in BATTERY_OUTCOMES:
+        if (self.mission_summary is not None or self.returning_home or self.landed
+                or self.outcome in BATTERY_OUTCOMES):
             self.log("Not accepting new targets: the drone is returning home or has landed.")
             return False
         return True
@@ -486,6 +523,7 @@ class Simulation:
 
         for cell in route.update(dt):
             prev, self.drone.pos = self.drone.pos, cell
+            self.traveled_path.append(cell)
             self._handle_action(self.mission.on_move(prev, cell))
             if self.drone.route is not route:   # the mission redirected or stopped the drone
                 return
@@ -546,6 +584,15 @@ class Simulation:
     def elapsed_hours(self) -> float:
         """Mission time so far, in hours (real time: 3600 seconds is one hour)."""
         return self.elapsed / 3600
+
+    @property
+    def elapsed_time(self) -> float:
+        """Backward-compatible alias for mission elapsed seconds."""
+        return self.elapsed
+
+    @elapsed_time.setter
+    def elapsed_time(self, seconds: float):
+        self.elapsed = seconds
 
     def person_label(self):
         """What kind of person the mission is searching for, e.g. "Hiker", or None."""
@@ -653,6 +700,7 @@ class Simulation:
                 self.clear_targets()   # stop the search; queued targets are no longer needed
                 if self.outcome is None:
                     self.outcome = OUTCOME_FOUND
+                    self._capture_mission_summary()
                 self.returning_home = False
                 self.log(f"PERSON FOUND ({self.mission.objects.get(action[1])}) at {action[1]}")
                 return
@@ -681,7 +729,8 @@ class Simulation:
 
     def reset_drone_pos(self):
         """Put the drone back on its start tile, drop operator targets, and resume the search."""
-        if self.mission is None or self.outcome in BATTERY_OUTCOMES or self.landed:
+        if (self.mission is None or self.mission_summary is not None
+                or self.outcome in BATTERY_OUTCOMES or self.landed):
             return
         self.drone.pos = self.start
         self.drone.route = None
