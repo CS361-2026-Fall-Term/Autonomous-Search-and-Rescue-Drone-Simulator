@@ -10,6 +10,7 @@ cached backdrop; only the parts that change are drawn each frame.
 
 import pygame
 import pygame.gfxdraw
+from mission import PERSON_LABELS
 
 from config import LOW_BATTERY
 
@@ -138,6 +139,102 @@ class Sidebar:
         self.show_shortcuts = self.shortcuts_top > layers_bottom + px(12)
         self.fps_pos = (width - pad, height - pad)
 
+        # Pre-mission setup controls. They are only active on the LKP screen.
+        setup_top = px(238)
+        self.person_selector_rect = pygame.Rect(pad, setup_top, inner, px(38))
+        self.setup_person_rect = self.person_selector_rect
+        self.person_dropdown_open = False
+        self.person_option_rects = {}
+        self.dropdown_rect = self.person_selector_rect
+        self.time_input_rect = pygame.Rect(pad, setup_top + px(54), inner, px(38))
+        self.setup_time_rect = self.time_input_rect
+        self.setup_person_types = ["CLIMBER", "HIKER", "SWIMMER", "TOURIST"]
+        self.selected_person_type = "TOURIST"
+        self.elapsed_minutes = 60
+        self.elapsed_digits = "060"
+        self.editing_elapsed_time = False
+        self.elapsed_entry_started = False
+        self.elapsed_text = "1:00"
+
+    def setup_person_at(self, pos: tuple) -> bool:
+        return self.person_selector_rect.collidepoint(pos)
+
+    def setup_time_at(self, pos: tuple) -> bool:
+        return self.time_input_rect.collidepoint(pos)
+
+    def handle_setup_click(self, pos: tuple) -> bool:
+        """Handle a pre-LKP control click. Return True when the click was consumed."""
+        if self.person_dropdown_open:
+            for person_type, rect in self.person_option_rects.items():
+                if rect.collidepoint(pos):
+                    self.selected_person_type = person_type
+                    self.person_dropdown_open = False
+                    self.editing_elapsed_time = False
+                    return True
+        if self.setup_person_at(pos):
+            self.person_dropdown_open = not self.person_dropdown_open
+            self.editing_elapsed_time = False
+            return True
+        if self.setup_time_at(pos):
+            self.editing_elapsed_time = True
+            self.elapsed_entry_started = False
+            self.elapsed_digits = f"{self.elapsed_minutes:04d}"
+            return True
+        if self.person_dropdown_open:
+            self.person_dropdown_open = False
+            return True
+        self.editing_elapsed_time = False
+        return False
+
+    def handle_setup_key(self, event) -> bool:
+        """Edit the elapsed HH:MM value using the keyboard. Return True when consumed."""
+        if not self.editing_elapsed_time:
+            return False
+        if event.key == pygame.K_BACKSPACE:
+            digits = getattr(self, "elapsed_digits", "")
+            digits = digits[:-1] if digits else ""
+            self.elapsed_digits = digits
+            self.elapsed_entry_started = bool(digits)
+            self.elapsed_minutes = self._parse_elapsed_digits(digits)
+            self.elapsed_text = self._format_elapsed_minutes(self.elapsed_minutes)
+            return True
+        if event.unicode.isdigit():
+            if not self.elapsed_entry_started:
+                digits = event.unicode
+                self.elapsed_entry_started = True
+            else:
+                digits = getattr(self, "elapsed_digits", "") + event.unicode
+            digits = digits[-4:]
+            self.elapsed_digits = digits
+            self.elapsed_minutes = self._parse_elapsed_digits(digits)
+            self.elapsed_text = self._format_elapsed_minutes(self.elapsed_minutes)
+            return True
+        if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            self.editing_elapsed_time = False
+            return True
+        return False
+
+    def _parse_elapsed_digits(self, digits: str) -> int:
+        """Interpret typed digits as HH:MM, while typing 90 minutes as 1:30."""
+        if not digits:
+            return 0
+        digits = digits.lstrip("0") or "0"
+        if len(digits) <= 2:
+            minutes = int(digits)
+            if minutes > 59:
+                return min(9999, minutes)
+            return minutes
+        hours = int(digits[:-2])
+        minutes = int(digits[-2:])
+        if minutes >= 60:
+            return min(9999, hours * 60 + minutes)
+        return min(9999, hours * 60 + minutes)
+
+    @staticmethod
+    def _format_elapsed_minutes(minutes: int) -> str:
+        hours, remainder = divmod(max(0, minutes), 60)
+        return f"{hours}:{remainder:02d}"
+
     # --- Clicks ---
 
     def view_at(self, pos: tuple):
@@ -224,11 +321,14 @@ class Sidebar:
 
     def draw(self, surface: pygame.Surface, status, fps: float, paused: bool,
              show_hidden: bool, views: dict, mouse_pos: tuple, waiting_for_lkp: bool,person: str = None, elapsed_hours=None,
-             mission_summary: dict = None):
-        if mission_summary is not None:
-            self._draw_mission_summary(surface, mission_summary)
-        else:
-            self._draw_status(surface, status, waiting_for_lkp,person, elapsed_hours)
+             mission_summary: dict = None, setup_person_type: str = None, elapsed_minutes: int = None):
+        if setup_person_type is not None:
+            self.selected_person_type = setup_person_type
+        if elapsed_minutes is not None:
+            self.elapsed_minutes = elapsed_minutes
+            if not self.editing_elapsed_time:
+                hours, minutes = divmod(elapsed_minutes, 60)
+                self.elapsed_text = f"{hours}:{minutes:02d}"
 
         self._action(surface, self.pause_rect, "Resume" if paused else "Pause",
                      "play" if paused else "pause", mouse_pos, primary=True)
@@ -236,6 +336,13 @@ class Sidebar:
         self._action(surface, self.debug_rect, "Hide hidden" if show_hidden else "Show hidden",
                      "eye" if show_hidden else "eye_off", mouse_pos)
 
+
+        if mission_summary is not None:
+            self._draw_mission_summary(surface, mission_summary)
+        else:
+            self._draw_status(surface, status, waiting_for_lkp,person, elapsed_hours)
+
+        
         for name, rect in self.layer_rects.items():
             if rect.collidepoint(mouse_pos):
                 hover = pygame.Surface(rect.size, pygame.SRCALPHA)
@@ -294,6 +401,45 @@ class Sidebar:
                               self.body_font, inner, max_lines=4)
             for i, line in enumerate(hint):
                 surface.blit(self.text(line, self.body_font, SECONDARY), (pad, top + i * px(22)))
+            pygame.draw.rect(surface, HOVER, self.person_selector_rect, border_radius=px(6))
+            pygame.draw.rect(surface, DIVIDER, self.person_selector_rect, width=1, border_radius=px(6))
+            surface.blit(self.text("Person type", self.small_font, SECONDARY),
+                         (pad + px(10), self.person_selector_rect.top + px(3)))
+            label = PERSON_LABELS.get(self.selected_person_type, "Person")
+            surface.blit(self.text(label, self.body_font, TEXT),
+                         (pad + px(10), self.person_selector_rect.top + px(18)))
+            chevron = "v" if not self.person_dropdown_open else "^"
+            chevron_text = self.text(chevron, self.body_font, SECONDARY)
+            surface.blit(chevron_text, chevron_text.get_rect(
+                midright=(self.person_selector_rect.right - px(12),
+                          self.person_selector_rect.centery)))
+
+            time_border = BLUE if self.editing_elapsed_time else DIVIDER
+            pygame.draw.rect(surface, HOVER, self.time_input_rect, border_radius=px(6))
+            pygame.draw.rect(surface, time_border, self.time_input_rect, width=max(1, px(1)), border_radius=px(6))
+            surface.blit(self.text("Time elapsed", self.small_font, SECONDARY),
+                            (pad + px(10), self.time_input_rect.top + px(3)))
+            time_text = self.elapsed_text if self.elapsed_text else "0:00"
+            surface.blit(self.text(time_text, self.body_font, TEXT),
+                            (pad + px(10), self.time_input_rect.top + px(18)))
+
+            self.person_option_rects = {}
+            if self.person_dropdown_open:
+                row_height = px(34)
+                for i, person_type in enumerate(self.setup_person_types):
+                    rect = pygame.Rect(self.person_selector_rect.left,
+                                       self.person_selector_rect.bottom + i * row_height,
+                                       self.person_selector_rect.width,
+                                       row_height)
+                    self.person_option_rects[person_type] = rect
+                    fill = BLUE_TONAL if person_type == self.selected_person_type else SURFACE
+                    pygame.draw.rect(surface, fill, rect)
+                    pygame.draw.line(surface, DIVIDER, rect.bottomleft, rect.bottomright)
+                    option_label = PERSON_LABELS.get(person_type, "Person")
+                    surface.blit(self.text(option_label, self.body_font, TEXT),
+                                 (rect.left + px(10), rect.top + px(8)))
+
+            
             return
 
         headline, *details = status

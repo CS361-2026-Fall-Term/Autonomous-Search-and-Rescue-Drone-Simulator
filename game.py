@@ -182,13 +182,25 @@ class Game:
                     continue
                 if event.type == pygame.MOUSEBUTTONDOWN:
                     if event.button == 1:
+                        if self.renderer.panel.handle_setup_click(event.pos):
+                            self.sim.person_type = self.renderer.panel.selected_person_type
+                            self.sim.elapsed_minutes = self.renderer.panel.elapsed_minutes
+                            self.sim.setup_elapsed_hours = self.sim.elapsed_minutes / 60.0
+                            continue
                         tile = self.renderer.screen_to_tile(event.pos)
                         if tile is not None:
-                            self.sim.post_lkp_setup(tile)
+                            self.sim.post_lkp_setup(
+                                tile,
+                                person_type=self.renderer.panel.selected_person_type,
+                                elapsed_minutes=self.renderer.panel.elapsed_minutes)
                             self.renderer.probability_map = self.sim.probability_map
                             self.renderer.p_max = max([max(row) for row in self.sim.probability_map])
                             # self.sim.push_target([tile])
                             still_checking = False
+                elif event.type == pygame.KEYDOWN:
+                    self.renderer.panel.handle_setup_key(event)
+                    self.sim.elapsed_minutes = self.renderer.panel.elapsed_minutes
+                    self.sim.setup_elapsed_hours = self.sim.elapsed_minutes / 60.0
                 elif event.type == pygame.QUIT or (event.type == pygame.KEYDOWN
                                             and event.key == pygame.K_ESCAPE):
                     self.running = False

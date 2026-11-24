@@ -104,6 +104,10 @@ class Simulation:
         self.area_tiles = set()   # tiles queued from search boxes (skipped once the camera covers them)
         self.paused = False   # set by the pause button in game.py
         self.lkp = None
+        self.person_type = "TOURIST"
+        self.setup_person_type = self.person_type
+        self.elapsed_minutes = 60
+        self.setup_elapsed_hours = 1.0
         self.grid = None
         self.mission = None
         self.probability_map = None
@@ -154,8 +158,8 @@ class Simulation:
         if objects is None:
             # Pick who is missing first: their profile decides where they are likely to be,
             # and the operator (and so the drone) knows it, like a real lost-person profile.
-            kind = self.rng.choice(sorted(PERSON_TYPE_WEIGHTS))
-            spawn = person_spawn_map(terrain.terrain, terrain.elevation, self.lkp, kind)
+            kind = self.person_type if self.person_type in PERSON_TYPE_WEIGHTS else self.rng.choice(sorted(PERSON_TYPE_WEIGHTS))
+            spawn = person_spawn_map(terrain.terrain, terrain.elevation, self.lkp, kind, self.setup_elapsed_hours)
             counts = {kind: 1, **{t: n for t, n in DEFAULT_OBJECT_COUNTS.items() if not is_person(t)}}
             cut_off = [(x, y) for y in range(terrain.height) for x in range(terrain.width)
                        if (x, y) not in visible]
@@ -164,7 +168,7 @@ class Simulation:
                                     spawn_map=lambda _: spawn)
         else:
             kind = next((t for t in objects.values() if t in PERSON_TYPE_WEIGHTS), None)
-            spawn = (person_spawn_map(terrain.terrain, terrain.elevation, self.lkp, kind)
+            spawn = (person_spawn_map(terrain.terrain, terrain.elevation, self.lkp, kind, self.setup_elapsed_hours)
                      if kind else None)
         # The map the drone searches by and the operator sees: this kind of person's own
         # map when known, else the general one.
@@ -221,6 +225,10 @@ class Simulation:
         self.current_target = None
         self.area_tiles = set()
         self.lkp = None
+        self.person_type = "TOURIST"
+        self.setup_person_type = self.person_type
+        self.elapsed_minutes = 60
+        self.setup_elapsed_hours = 1.0
         self.probability_map = None
         self.mission = None
         self.mission_summary = None
@@ -230,8 +238,17 @@ class Simulation:
         self.elapsed = 0.0
         self.traveled_path = []
 
-    def post_lkp_setup(self, lkp):
+    def post_lkp_setup(self, lkp, person_type=None, elapsed_minutes=None, elapsed_hours=None):
         self.lkp = lkp
+        if person_type in PERSON_TYPE_WEIGHTS:
+            self.person_type = person_type
+            self.setup_person_type = person_type
+        if elapsed_hours is not None:
+            self.elapsed_minutes = max(0, round(float(elapsed_hours) * 60))
+            self.setup_elapsed_hours = max(0.0, float(elapsed_hours))
+        elif elapsed_minutes is not None:
+            self.elapsed_minutes = max(0, int(elapsed_minutes))
+            self.setup_elapsed_hours = self.elapsed_minutes / 60.0
         self.new_mission()
 
     # --- Operator input ---

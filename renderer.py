@@ -257,7 +257,9 @@ class Renderer:
                         self.show_hidden_objects, self.views, self.mouse_pos, waiting_for_lkp=lkp,
                         mission_summary=sim.mission_summary,
                         person=None if lkp else sim.person_label(),
-                        elapsed_hours=None if lkp else sim.elapsed_hours)
+                        elapsed_hours=None if lkp else sim.elapsed_hours,
+                        setup_person_type=sim.person_type if lkp else None,
+                        elapsed_minutes=sim.elapsed_minutes if lkp else None)
 
     # --- Map picture (cached) ---
 
