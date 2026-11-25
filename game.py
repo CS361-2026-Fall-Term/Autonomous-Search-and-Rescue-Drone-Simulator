@@ -135,7 +135,10 @@ class Game:
                         self.paused = not self.paused # should stop drone search and switch button sprite, clicking again should resume and swap sprite again
                         self.sim.paused = self.paused   # so the sidebar shows speed 0 while paused
                     elif self.renderer.reset_button_hb.collidepoint(event.pos):
-                        self.sim.reset_drone_pos()
+                        self.renderer.probability_map = None
+                        self.renderer.p_max = None
+                        self.sim.regenerate()
+                        self.get_lkp()
                     elif self.renderer.view_at(event.pos):
                         self.renderer.toggle_view(self.renderer.view_at(event.pos))
                     else:
