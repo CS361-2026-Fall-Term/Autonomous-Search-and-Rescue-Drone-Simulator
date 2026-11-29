@@ -52,7 +52,7 @@ CONE_DETAIL = 6                 # points per tile the smooth cone is drawn at
 
 # Layers the operator can switch on and off (keys in game.py).
 VIEWS = ("elevation", "contours", "targets", "searched", "probability", "route")
-VIEWS_ON_AT_START = {"contours"}
+VIEWS_ON_AT_START = {}
 EXCLUSIVE_VIEWS = {"elevation": "probability", "probability": "elevation"}   # both tint the map
 
 
