@@ -26,6 +26,7 @@ import pygame
 from config import (SCREEN_WIDTH, SCREEN_HEIGHT, SIDEBAR_WIDTH, FPS, WINDOW_TITLE,
                     MAP_WIDTH, MAP_HEIGHT, MAX_FRAME_DT)
 from renderer import Renderer, IMAGE_DIR
+from resources import resource_path
 from sidebar import MIN_HEIGHT
 from simulation import Simulation
 
@@ -72,7 +73,7 @@ class Game:
         self.ui_scale = use_real_pixels()   # before pygame opens the window
         pygame.init()
         pygame.display.set_caption(WINDOW_TITLE)
-        pygame.display.set_icon(pygame.image.load(os.path.join(IMAGE_DIR, "icon.png")))
+        pygame.display.set_icon(pygame.image.load(resource_path(os.path.join("images", "icon.png"))))
         self.screen = pygame.display.set_mode(self.start_size(), pygame.RESIZABLE)
         self.set_minimum_size()
         self.clock = pygame.time.Clock()
@@ -135,7 +136,10 @@ class Game:
                         self.paused = not self.paused # should stop drone search and switch button sprite, clicking again should resume and swap sprite again
                         self.sim.paused = self.paused   # so the sidebar shows speed 0 while paused
                     elif self.renderer.reset_button_hb.collidepoint(event.pos):
-                        self.sim.reset_drone_pos()
+                        self.renderer.probability_map = None
+                        self.renderer.p_max = None
+                        self.sim.regenerate()
+                        self.get_lkp()
                     elif self.renderer.view_at(event.pos):
                         self.renderer.toggle_view(self.renderer.view_at(event.pos))
                     else:
@@ -182,13 +186,25 @@ class Game:
                     continue
                 if event.type == pygame.MOUSEBUTTONDOWN:
                     if event.button == 1:
+                        if self.renderer.panel.handle_setup_click(event.pos):
+                            self.sim.person_type = self.renderer.panel.selected_person_type
+                            self.sim.elapsed_minutes = self.renderer.panel.elapsed_minutes
+                            self.sim.setup_elapsed_hours = self.sim.elapsed_minutes / 60.0
+                            continue
                         tile = self.renderer.screen_to_tile(event.pos)
                         if tile is not None:
-                            self.sim.post_lkp_setup(tile)
+                            self.sim.post_lkp_setup(
+                                tile,
+                                person_type=self.renderer.panel.selected_person_type,
+                                elapsed_minutes=self.renderer.panel.elapsed_minutes)
                             self.renderer.probability_map = self.sim.probability_map
                             self.renderer.p_max = max([max(row) for row in self.sim.probability_map])
                             # self.sim.push_target([tile])
                             still_checking = False
+                elif event.type == pygame.KEYDOWN:
+                    self.renderer.panel.handle_setup_key(event)
+                    self.sim.elapsed_minutes = self.renderer.panel.elapsed_minutes
+                    self.sim.setup_elapsed_hours = self.sim.elapsed_minutes / 60.0
                 elif event.type == pygame.QUIT or (event.type == pygame.KEYDOWN
                                             and event.key == pygame.K_ESCAPE):
                     self.running = False

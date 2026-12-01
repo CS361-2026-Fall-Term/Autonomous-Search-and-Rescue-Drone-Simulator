@@ -102,6 +102,14 @@ def travel_distances(grid, lkp: tuple, costs: dict = None) -> list:
     return distances
 
 
+def distance_scale_for_time(elapsed_hours: float) -> float:
+    """Distance remains at the 1-hour baseline and broadens as search time grows."""
+    hours = max(0.0, float(elapsed_hours))
+    if hours == 0.0:
+        return DISTANCE_SCALE
+    return DISTANCE_SCALE * hours
+
+
 def traversal_weight(tile: int) -> float:
     """Walking cost of a tile. Codes not in the table (e.g. big mountains) cost like a mountain or open ground."""
     if tile in TILE_TRAVERSAL_WEIGHT:
@@ -115,7 +123,8 @@ def obscurity_weight(tile: int) -> float:
     return TILE_OBSCURITY_WEIGHT[MOUNTAIN] if tile in BLOCKING_TILES else TILE_OBSCURITY_WEIGHT[EMPTY]
 
 
-def build_probability_map(grid, elevation, lkp=None) -> list:
+def build_probability_map(grid, elevation, lkp=None, person_type=None, elapsed_hours=1.0,
+                          elapsed_minutes=None) -> list:
     """
     Return prob[y][x], the chance the person is on each tile. The map sums to 1.
 
@@ -132,7 +141,13 @@ def build_probability_map(grid, elevation, lkp=None) -> list:
     """
     width, height = get_grid_size(grid)
     low, high = config.MIN_ELEVATION, config.MAX_ELEVATION
-    distances = travel_distances(grid, lkp)
+    if person_type:
+        distances = travel_distances(grid, lkp, PERSON_TRAVERSAL.get(person_type))
+    else:
+        distances = travel_distances(grid, lkp)
+    if elapsed_minutes is not None:
+        elapsed_hours = elapsed_minutes / 60.0
+    distance_scale = distance_scale_for_time(elapsed_hours)
 
     scores = [
         [0.0 for _ in range(width)]
@@ -149,7 +164,7 @@ def build_probability_map(grid, elevation, lkp=None) -> list:
                 continue
 
             # Distance: likelihood decreases with travel distance.
-            distance_score = math.exp(-distance / DISTANCE_SCALE)
+            distance_score = math.exp(-distance / distance_scale)
 
             # Terrain: use the tile's obscurity multiplier.
             obscurity_score = obscurity_weight(tile)
@@ -201,7 +216,8 @@ def tile_score(probability, tile: tuple, pos: tuple) -> float:
     return probability[tile[1]][tile[0]] / (1 + DISTANCE_WEIGHT * distance)
 
 
-def person_spawn_map(grid, elevation, lkp, person_type: str) -> list:
+def person_spawn_map(grid, elevation, lkp, person_type: str, elapsed_hours=1.0,
+                     elapsed_minutes=None) -> list:
     """
     Where one kind of person is likely to be: weights[y][x] (not normalized).
 
@@ -216,6 +232,9 @@ def person_spawn_map(grid, elevation, lkp, person_type: str) -> list:
     width, height = get_grid_size(grid)
     low, high = config.MIN_ELEVATION, config.MAX_ELEVATION
     distances = travel_distances(grid, lkp, PERSON_TRAVERSAL.get(person_type))
+    if elapsed_minutes is not None:
+        elapsed_hours = elapsed_minutes / 60.0
+    distance_scale = distance_scale_for_time(elapsed_hours)
     weights = [[0.0] * width for _ in range(height)]
     for y in range(height):
         for x in range(width):
@@ -223,7 +242,7 @@ def person_spawn_map(grid, elevation, lkp, person_type: str) -> list:
                 continue
             share = (elevation[y][x] - low) / (high - low) if high > low else 0.0
             share = max(0.0, min(1.0, share))
-            weights[y][x] = (math.exp(-distances[y][x] / DISTANCE_SCALE)
+            weights[y][x] = (math.exp(-distances[y][x] / distance_scale)
                              * person_weight(grid, (x, y), person_type, share))
     return weights
 

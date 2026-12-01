@@ -1,0 +1,94 @@
+
+name: Build Game
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos:
+    name: Build macOS
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Build macOS application
+        run: |
+          pyinstaller --clean --noconfirm \
+            --onefile --windowed \
+            --name BearGryllsBot \
+            --add-data "images:images" \
+            game.py
+
+      - name: Package macOS application
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent \
+            dist/BearGryllsBot.app \
+            dist/BearGryllsBot-macOS.zip
+
+      - name: Upload macOS build
+        uses: actions/upload-artifact@v4
+        with:
+          name: BearGryllsBot-macOS
+          path: dist/BearGryllsBot-macOS.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  build-windows:
+    name: Build Windows
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Build Windows executable
+        run: |
+          pyinstaller --clean --noconfirm `
+            --onefile --windowed `
+            --name BearGryllsBot `
+            --add-data "images;images" `
+            game.py
+
+      - name: Package Windows executable
+        run: |
+          Compress-Archive `
+            -Path dist/BearGryllsBot.exe `
+            -DestinationPath dist/BearGryllsBot-Windows.zip
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: BearGryllsBot-Windows
+          path: dist/BearGryllsBot-Windows.zip
+          if-no-files-found: error
+          retention-days: 30

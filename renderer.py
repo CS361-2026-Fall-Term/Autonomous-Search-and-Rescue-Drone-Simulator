@@ -19,9 +19,10 @@ import pygame
 import config
 import satellite
 from motion import cone_field, fade_field
+from resources import resource_path
 from sidebar import Sidebar, MIN_HEIGHT, aa_circle, make_font
 
-IMAGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "images")
+IMAGE_DIR = resource_path("images")
 
 # Overlay colors: Google's blue, red, yellow, and white, which read on any terrain.
 GOOGLE_BLUE = (26, 115, 232)
@@ -52,7 +53,7 @@ CONE_DETAIL = 6                 # points per tile the smooth cone is drawn at
 
 # Layers the operator can switch on and off (keys in game.py).
 VIEWS = ("elevation", "contours", "targets", "searched", "probability", "route")
-VIEWS_ON_AT_START = {"contours"}
+VIEWS_ON_AT_START = {}
 EXCLUSIVE_VIEWS = {"elevation": "probability", "probability": "elevation"}   # both tint the map
 
 
@@ -257,7 +258,9 @@ class Renderer:
                         self.show_hidden_objects, self.views, self.mouse_pos, waiting_for_lkp=lkp,
                         mission_summary=sim.mission_summary,
                         person=None if lkp else sim.person_label(),
-                        elapsed_hours=None if lkp else sim.elapsed_hours)
+                        elapsed_hours=None if lkp else sim.elapsed_hours,
+                        setup_person_type=sim.person_type if lkp else None,
+                        elapsed_minutes=sim.elapsed_minutes if lkp else None)
 
     # --- Map picture (cached) ---
 

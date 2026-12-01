@@ -306,6 +306,34 @@ def test_sidebar_rows_never_overlap_their_labels():
         assert label.right <= panel.rect.width
 
 
+def test_lkp_setup_controls_support_dropdown_and_elapsed_time():
+    import os
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    import pygame
+    from sidebar import Sidebar
+    pygame.init()
+    panel = Sidebar(250, 800)
+
+    assert panel.handle_setup_click(panel.person_selector_rect.center)
+    assert panel.person_dropdown_open
+    panel.person_option_rects = {
+        "HIKER": pygame.Rect(panel.person_selector_rect.left,
+                             panel.person_selector_rect.bottom,
+                             panel.person_selector_rect.width, 34)
+    }
+    assert panel.handle_setup_click(panel.person_option_rects["HIKER"].center)
+    assert panel.selected_person_type == "HIKER"
+    assert not panel.person_dropdown_open
+
+    assert panel.handle_setup_click(panel.time_input_rect.center)
+    assert panel.editing_elapsed_time
+    for digit in "130":
+        event = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_0, unicode=digit)
+        assert panel.handle_setup_key(event)
+    assert panel.elapsed_minutes == 90
+    assert panel.elapsed_text == "1:30"
+
+
 def test_start_screen_text_stays_inside_the_sidebar():
     import os
     os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
