@@ -31,14 +31,14 @@ def test_same_seed_same_map():
     assert TerrainMap(10, 8, seed=3).terrain == TerrainMap(10, 8, seed=3).terrain
 
 
-def test_nav_grid_blocks_mountains_only():
-    terrain = TerrainMap(3, 1, seed=0)
-    terrain.terrain = [[EMPTY, TREE, MOUNTAIN]]
-    assert terrain.to_nav_grid().grid.tolist() == [[0, 0, 1]]
+def test_nav_grid_blocks_peaks_only():
+    terrain = TerrainMap(4, 1, seed=0)
+    terrain.terrain = [[EMPTY, TREE, MOUNTAIN, MOUNTAIN_TOP]]
+    assert terrain.to_nav_grid().grid.tolist() == [[0, 0, 0, 1]]
 
 
 def test_drone_never_starts_on_a_mountain():
-    terrain = [[MOUNTAIN] * 7 for _ in range(7)]
+    terrain = [[MOUNTAIN_TOP] * 7 for _ in range(7)]
     sim = make_sim(terrain)
     assert sim.terrain.terrain[0][0] == EMPTY
 
@@ -63,7 +63,7 @@ def test_drone_flies_over_time():
 def test_unreachable_destination_keeps_drone_still():
     terrain = [[EMPTY] * 7 for _ in range(7)]
     for y in range(7):
-        terrain[y][3] = MOUNTAIN
+        terrain[y][3] = MOUNTAIN_TOP
     sim = make_sim(terrain)
     sim.send_drone((6, 6))
     assert not sim.drone.moving
@@ -250,7 +250,7 @@ def test_reset_clears_targets_and_moves_view_cone():
 def test_unreachable_tiles_are_not_counted_as_searched():
     terrain = [[EMPTY] * 7 for _ in range(7)]
     for y in range(7):
-        terrain[y][3] = MOUNTAIN                     # wall off the right side
+        terrain[y][3] = MOUNTAIN_TOP                     # wall off the right side
     sim = make_sim(terrain)
     run_for(sim, 60.0, dt=1 / 16)
     assert sim.coverage_done
@@ -607,7 +607,7 @@ def test_search_box_finished_before_investigating_elsewhere():
 def test_unreachable_box_tiles_do_not_pull_the_drone_away():
     terrain = [[EMPTY] * 30 for _ in range(30)]
     for y in range(15, 25):
-        terrain[y][10] = MOUNTAIN               # a wall of unreachable tiles inside the box
+        terrain[y][10] = MOUNTAIN_TOP               # a wall of unreachable tiles inside the box
     sim = make_sim(terrain=terrain, width=30, height=30)
     sim.coverage_done = True
     _queue_unknown(sim, (28, 2))
@@ -642,19 +642,19 @@ def test_walled_in_start_gets_a_pass_to_open_ground():
     terrain = TerrainMap(8, 8, seed=0)
     terrain.terrain = [[EMPTY] * 8 for _ in range(8)]
     for x, y in [(1, 0), (1, 1), (0, 1)]:          # wall in the corner
-        terrain.terrain[y][x] = MOUNTAIN
+        terrain.terrain[y][x] = MOUNTAIN_TOP
     terrain.open_start((0, 0))
     assert len(terrain.reachable_from((0, 0))) == 62   # one mountain cleared, two left
-    assert sum(row.count(MOUNTAIN) for row in terrain.terrain) == 2
+    assert sum(row.count(MOUNTAIN_TOP) for row in terrain.terrain) == 2
 
 
 def test_deliberate_wall_is_kept_when_start_has_room():
     terrain = TerrainMap(7, 7, seed=0)
     terrain.terrain = [[EMPTY] * 7 for _ in range(7)]
     for y in range(7):
-        terrain.terrain[y][3] = MOUNTAIN
+        terrain.terrain[y][3] = MOUNTAIN_TOP
     terrain.open_start((0, 0))
-    assert all(terrain.terrain[y][3] == MOUNTAIN for y in range(7))
+    assert all(terrain.terrain[y][3] == MOUNTAIN_TOP for y in range(7))
 
 
 def test_person_is_always_placed_where_the_drone_can_reach():
@@ -663,9 +663,7 @@ def test_person_is_always_placed_where_the_drone_can_reach():
         sim.post_lkp_setup((25, 20))
         reachable = sim.terrain.reachable_from(sim.drone.pos)
         assert len(reachable) > 500
-        # People may also be on a mountain tile right next to where the drone can fly.
-        visible = reachable | sim.mountain_edge(reachable)
-        assert all(pos in visible for pos in sim.mission.objects)
+        assert all(pos in reachable for pos in sim.mission.objects)   # never on or behind a peak
 
 
 def test_simulation_waits_safely_for_last_known_position():

@@ -1,4 +1,4 @@
-from target_identifier import EMPTY, TREE, MOUNTAIN
+from target_identifier import EMPTY, TREE, MOUNTAIN, MOUNTAIN_TOP
 from mission import Mission
 
 
@@ -173,13 +173,21 @@ def test_status_text():
 
 # --- Search coverage ---
 
-def test_tiles_hidden_behind_mountain_are_not_searched():
+def test_tiles_hidden_behind_a_peak_are_not_searched():
     grid = make_empty_grid()
-    grid[1][3] = MOUNTAIN               # directly in front of the drone
+    grid[1][3] = MOUNTAIN_TOP           # a peak directly in front of the drone
     m = Mission(grid, {}, heading="S")
     m.look((3, 0))
-    assert (3, 1) in m.searched         # the mountain itself is visible
+    assert (3, 1) in m.searched         # the peak itself is visible
     assert (3, 2) not in m.searched     # hidden behind it
+
+
+def test_tiles_behind_an_ordinary_mountain_are_searched():
+    grid = make_empty_grid()
+    grid[1][3] = MOUNTAIN               # the drone flies above it and sees past it
+    m = Mission(grid, {}, heading="S")
+    m.look((3, 0))
+    assert (3, 2) in m.searched
 
 
 def test_tiles_behind_three_trees_are_not_searched():
@@ -280,4 +288,3 @@ def test_unreachable_object_is_not_queued_again():
     m.on_move((3, 1), (3, 0))
     m.on_move((3, 0), (3, 1))          # seen as unknown again
     assert m.queue == [] and m.current_poi is None
-    
