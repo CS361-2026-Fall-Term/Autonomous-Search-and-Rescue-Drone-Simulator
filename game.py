@@ -26,6 +26,7 @@ import pygame
 from config import (SCREEN_WIDTH, SCREEN_HEIGHT, SIDEBAR_WIDTH, FPS, WINDOW_TITLE,
                     MAP_WIDTH, MAP_HEIGHT, MAX_FRAME_DT)
 from renderer import Renderer, IMAGE_DIR
+from resources import resource_path
 from sidebar import MIN_HEIGHT
 from simulation import Simulation
 
@@ -72,7 +73,7 @@ class Game:
         self.ui_scale = use_real_pixels()   # before pygame opens the window
         pygame.init()
         pygame.display.set_caption(WINDOW_TITLE)
-        pygame.display.set_icon(pygame.image.load(os.path.join(IMAGE_DIR, "icon.png")))
+        pygame.display.set_icon(pygame.image.load(resource_path(os.path.join("images", "icon.png"))))
         self.screen = pygame.display.set_mode(self.start_size(), pygame.RESIZABLE)
         self.set_minimum_size()
         self.clock = pygame.time.Clock()

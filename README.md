@@ -10,6 +10,20 @@ python game.py          # interactive search-and-rescue simulation
 python -m pytest        # run all tests (in tests/)
 ```
 
+## macOS App
+
+Install the requirements, then build the windowed macOS application from the
+repository root:
+
+```
+python3 -m pip install -r requirements.txt
+python3 -m PyInstaller --noconfirm --clean --windowed --name "Bear Grylls Bot" --osx-bundle-identifier com.beargrylls.bot --add-data "images:images" game.py
+```
+
+The app bundle is created at `dist/Bear Grylls Bot.app`. The `images/` folder is
+bundled with the app, and `resources.py` resolves its path both in development
+and in PyInstaller builds.
+
 **Controls (game.py):**
 
 | Input | Action |

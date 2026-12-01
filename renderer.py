@@ -19,9 +19,10 @@ import pygame
 import config
 import satellite
 from motion import cone_field, fade_field
+from resources import resource_path
 from sidebar import Sidebar, MIN_HEIGHT, aa_circle, make_font
 
-IMAGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "images")
+IMAGE_DIR = resource_path("images")
 
 # Overlay colors: Google's blue, red, yellow, and white, which read on any terrain.
 GOOGLE_BLUE = (26, 115, 232)
