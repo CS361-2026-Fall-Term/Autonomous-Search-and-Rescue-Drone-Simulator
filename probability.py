@@ -10,7 +10,7 @@ Both grids are indexed [y][x], like the rest of the project.
 import math
 import heapq
 import config
-from target_identifier import (MOUNTAIN_TOP, MOUNTAIN, EMPTY, TREE, WATER, SAND, BLOCKING_TILES,
+from target_identifier import (MOUNTAIN_TOP, MOUNTAIN, EMPTY, TREE, WATER, SAND, MOUNTAIN_TILES,
                                get_cell, get_grid_size, person_weight)
 
 # How each factor changes a tile's weight. 1.0 would mean no change.
@@ -114,13 +114,13 @@ def traversal_weight(tile: int) -> float:
     """Walking cost of a tile. Codes not in the table (e.g. big mountains) cost like a mountain or open ground."""
     if tile in TILE_TRAVERSAL_WEIGHT:
         return TILE_TRAVERSAL_WEIGHT[tile]
-    return TILE_TRAVERSAL_WEIGHT[MOUNTAIN] if tile in BLOCKING_TILES else TILE_TRAVERSAL_WEIGHT[EMPTY]
+    return TILE_TRAVERSAL_WEIGHT[MOUNTAIN] if tile in MOUNTAIN_TILES else TILE_TRAVERSAL_WEIGHT[EMPTY]
 
 
 def obscurity_weight(tile: int) -> float:
     if tile in TILE_OBSCURITY_WEIGHT:
         return TILE_OBSCURITY_WEIGHT[tile]
-    return TILE_OBSCURITY_WEIGHT[MOUNTAIN] if tile in BLOCKING_TILES else TILE_OBSCURITY_WEIGHT[EMPTY]
+    return TILE_OBSCURITY_WEIGHT[MOUNTAIN] if tile in MOUNTAIN_TILES else TILE_OBSCURITY_WEIGHT[EMPTY]
 
 
 def build_probability_map(grid, elevation, lkp=None, person_type=None, elapsed_hours=1.0,

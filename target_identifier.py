@@ -20,7 +20,13 @@ WATER = 5
 SAND = 6
 MOUNTAIN_TOP = 7
 
-BLOCKING_TILES = {MOUNTAIN, MOUNTAIN_TOP, BIG_MOUNTAIN, BIG_MOUNTAIN_PART}
+# Every kind of mountain tile (used for terrain weights and priors).
+MOUNTAIN_TILES = {MOUNTAIN, MOUNTAIN_TOP, BIG_MOUNTAIN, BIG_MOUNTAIN_PART}
+
+# Only the very tips of mountains are off-limits: the drone can't fly there, nobody is
+# ever placed there, and they block the drone's view. Ordinary mountain tiles can be
+# flown over, searched, and a person (most likely a climber or hiker) can be on them.
+BLOCKING_TILES = {MOUNTAIN_TOP}
 
 # Visibility rules
 TREE_FACTOR = 0.5         # each tree in the way halves visibility
@@ -64,17 +70,18 @@ DEFAULT_OBJECT_COUNTS = {"PERSON": 1, "ANIMAL": 3, "ROCK": 3}
 # Bigger number = this kind of person is more likely to be on that terrain.
 # Everyone can be on a mountain; climbers and hikers are much likelier to be.
 PERSON_TYPE_WEIGHTS = {
-    "CLIMBER": {EMPTY: 0.6, TREE: 0.6, SAND: 0.3, WATER: 0.1, MOUNTAIN: 3.0, MOUNTAIN_TOP: 2.5},
-    "HIKER":   {EMPTY: 1.2, TREE: 1.5, SAND: 0.6, WATER: 0.2, MOUNTAIN: 1.0, MOUNTAIN_TOP: 0.4},
-    "SWIMMER": {EMPTY: 0.4, TREE: 0.2, SAND: 1.5, WATER: 3.0, MOUNTAIN: 0.05, MOUNTAIN_TOP: 0.02},
-    "TOURIST": {EMPTY: 1.0, TREE: 1.2, SAND: 0.8, WATER: 0.5, MOUNTAIN: 0.2, MOUNTAIN_TOP: 0.05},
+    # MOUNTAIN_TOP is 0 for everyone: the very tip of a mountain is a no-person zone.
+    "CLIMBER": {EMPTY: 0.4, TREE: 0.5, SAND: 0.2, WATER: 0.05, MOUNTAIN: 4.0, MOUNTAIN_TOP: 0.0},
+    "HIKER":   {EMPTY: 0.8, TREE: 1.3, SAND: 0.3, WATER: 0.1, MOUNTAIN: 2.0, MOUNTAIN_TOP: 0.0},
+    "SWIMMER": {EMPTY: 0.4, TREE: 0.2, SAND: 1.5, WATER: 3.0, MOUNTAIN: 0.05, MOUNTAIN_TOP: 0.0},
+    "TOURIST": {EMPTY: 1.0, TREE: 1.2, SAND: 0.8, WATER: 0.5, MOUNTAIN: 0.2, MOUNTAIN_TOP: 0.0},
 }
 
 # Height each kind of person prefers: (favorite height, spread), both as a share of the
 # elevation range (0 = lowest ground, 1 = highest peak). A wider spread cares less about height.
 PERSON_ELEVATION = {
-    "CLIMBER": (0.85, 0.25),
-    "HIKER":   (0.55, 0.30),
+    "CLIMBER": (0.85, 0.20),   # up on the mountains (they start at 0.7, peaks at 0.95)
+    "HIKER":   (0.70, 0.18),   # high ground: hills and the lower slopes of mountains
     "SWIMMER": (0.15, 0.20),
     "TOURIST": (0.35, 0.30),
 }
@@ -91,7 +98,7 @@ def terrain_weight(tile: int, person_type: str) -> float:
     table = PERSON_TYPE_WEIGHTS.get(person_type)
     if table is None:
         return 1.0
-    if tile in BLOCKING_TILES and tile not in table:
+    if tile in MOUNTAIN_TILES and tile not in table:
         tile = MOUNTAIN
     return table.get(tile, table[EMPTY])
 
@@ -312,7 +319,7 @@ def get_path_cells(drone_pos: tuple, heading: str, cell: tuple) -> list:
 
 def terrain_prior(tile: int) -> float:
     """How likely a person is to be on this tile. Big mountains count as mountains."""
-    if tile in BLOCKING_TILES:
+    if tile in MOUNTAIN_TILES:
         return TERRAIN_PRIORS[MOUNTAIN]
     return TERRAIN_PRIORS.get(tile, TERRAIN_PRIORS[EMPTY])
 
@@ -341,7 +348,8 @@ def get_visibility(grid, drone_pos: tuple, cell: tuple, heading: str, drone_type
     Return visibility from 0 to 100 for a target cell.
 
     Each tree on the path lowers visibility by tree_factor(drone_type).
-    Any mountain tile on the path blocks visibility completely.
+    A mountain peak (BLOCKING_TILES) on the path blocks visibility completely; the drone
+    flies above ordinary mountain tiles, so they don't block its view.
     Terrain in the target cell itself does not count.
     """
     visibility = 100
@@ -456,8 +464,8 @@ def place_objects(grid, counts: dict = None, exclude=(), seed=None, probability=
         probability: Optional probability[y][x], scaled by each kind's terrain weights.
         spawn_map: Optional function kind -> weights[y][x] for that kind of person.
             Used instead of probability when given (see probability.person_spawn_map).
-        people_on_mountains: People may also be placed on mountain tiles.
-            Animals and rocks never are.
+        people_on_mountains: Kept so older callers still work. Nothing (person, animal
+            or rock) is ever placed on a mountain peak (BLOCKING_TILES).
 
     Returns:
         Dict mapping (x, y) to object type.
@@ -472,7 +480,7 @@ def place_objects(grid, counts: dict = None, exclude=(), seed=None, probability=
     open_cells = [(x, y) for y in range(height) for x in range(width)
                   if (x, y) not in exclude]
     free_cells = [c for c in open_cells if get_cell(grid, c) not in BLOCKING_TILES]
-    person_cells = open_cells if people_on_mountains else free_cells
+    person_cells = free_cells
     total = sum(counts.values())
     people = sum(c for t, c in counts.items() if is_person(t))
     if total - people > len(free_cells) or total > len(person_cells):

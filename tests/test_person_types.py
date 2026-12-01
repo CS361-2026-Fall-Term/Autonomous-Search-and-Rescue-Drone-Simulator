@@ -71,17 +71,17 @@ def test_swimmers_favor_water_and_low_ground():
     assert tiles_on(tiles, WATER, SAND) > 0.7 * sum(tiles.values())
 
 
-def test_everyone_can_be_on_a_mountain():
+def test_everyone_can_be_on_a_mountain_but_nobody_on_a_peak():
     grid, elevation = mixed_map()
     for kind in PERSON_TYPE_WEIGHTS:
         weights = person_spawn_map(grid, elevation, None, kind)
         assert weights[0][12] > 0       # a MOUNTAIN tile
-        assert weights[0][15] > 0       # a MOUNTAIN_TOP tile
+        assert weights[0][15] == 0      # a MOUNTAIN_TOP tile: the no-person zone
 
 
 def test_mountain_chance_ranks_climber_hiker_normal_swimmer():
     grid, elevation = mixed_map()
-    peak = {k: person_spawn_map(grid, elevation, None, k)[0][14] for k in PERSON_TYPE_WEIGHTS}
+    peak = {k: person_spawn_map(grid, elevation, None, k)[0][13] for k in PERSON_TYPE_WEIGHTS}
     assert peak["CLIMBER"] > peak["HIKER"] > peak["TOURIST"] > peak["SWIMMER"]
 
 
@@ -101,32 +101,23 @@ def test_height_changes_the_weight_on_the_same_terrain():
 
 
 def test_climbers_get_farther_up_mountains_from_the_lkp():
-    """Climbers cross mountain tiles cheaply, so the far peak loses less to distance."""
+    """Climbers cross mountain tiles cheaply, so the far side of the range loses less to distance."""
     grid, elevation = mixed_map()
     lkp = (6, 5)    # on open ground
     climber = person_spawn_map(grid, elevation, lkp, "CLIMBER")
     tourist = person_spawn_map(grid, elevation, lkp, "TOURIST")
-    near, far = (11, 5), (15, 5)
+    near, far = (11, 5), (13, 5)
     assert climber[5][far[0]] / climber[5][near[0]] > tourist[5][far[0]] / tourist[5][near[0]]
 
 
 # --- Placement rules ---
 
-def test_only_people_are_placed_on_mountains():
+def test_nothing_is_placed_on_a_peak():
     grid, _ = mixed_map()
     for seed in range(30):
         objects = place_objects(grid, {"CLIMBER": 1, "ANIMAL": 5, "ROCK": 5},
                                 seed=seed, people_on_mountains=True)
-        for (x, y), kind in objects.items():
-            if grid[y][x] in BLOCKING_TILES:
-                assert is_person(kind)
-
-
-def test_people_stay_off_mountains_unless_allowed():
-    grid, _ = mixed_map()
-    for seed in range(30):
-        (pos, _), = place_objects(grid, {"CLIMBER": 1}, seed=seed).items()
-        assert grid[pos[1]][pos[0]] not in BLOCKING_TILES
+        assert all(grid[y][x] not in BLOCKING_TILES for x, y in objects)
 
 
 def test_probability_map_is_used():
@@ -162,8 +153,8 @@ def test_mission_reports_the_kind():
     assert mission.status()[0].startswith("Swimmer found")
 
 
-def test_drone_finds_a_climber_on_a_mountain_by_looking_from_beside_it():
-    """The climber is on a mountain the drone can't fly over, half hidden by trees."""
+def test_drone_finds_a_climber_on_a_mountain():
+    """The climber is on a mountain, half hidden by trees from the start tile."""
     sim = Simulation(9, 9, speed=2.0, seed=0, log=lambda *_: None, acceleration=None)
     terrain = [[EMPTY] * 9 for _ in range(9)]
     for y in range(9):
@@ -263,7 +254,7 @@ def test_unknown_kind_keeps_the_general_map():
 
 
 def test_exploring_checks_mountain_edges_and_finds_a_climber_there():
-    """Nothing points the drone at the climber: exploring has to check the mountain edge."""
+    """Nothing points the drone at the climber: exploring has to search the mountains."""
     sim = Simulation(9, 9, speed=2.0, seed=0, log=lambda *_: None, acceleration=None)
     terrain = [[EMPTY] * 9 for _ in range(9)]
     for y in range(9):
@@ -346,3 +337,63 @@ def test_start_screen_text_stays_inside_the_sidebar():
     panel._draw_status(surface, None, True)
     beyond = pygame.surfarray.array3d(surface)[panel.rect.width:, :, :]
     assert beyond.max() == 0                      # nothing drawn past the panel's edge
+
+# --- Mountain rules: only the very tip is off-limits ---
+
+def test_hikers_favor_high_ground_near_mountains():
+    grid, elevation = mixed_map()
+    tiles = spawn_counts("HIKER")
+    assert tiles[MOUNTAIN] > tiles[WATER] + tiles[SAND]
+    weights = person_spawn_map(grid, elevation, None, "HIKER")
+    assert weights[0][11] > weights[0][6]       # mountain slope beats low grass
+    assert weights[0][14] == 0                  # never on a peak
+
+
+def test_drone_flies_over_mountains_but_not_peaks():
+    sim = Simulation(9, 9, speed=2.0, seed=0, log=lambda *_: None, acceleration=None)
+    terrain = [[EMPTY] * 9 for _ in range(9)]
+    for y in range(9):
+        terrain[y][4] = MOUNTAIN                 # a ridge the drone can fly over
+    terrain[0][8] = MOUNTAIN_TOP                 # a peak it can't
+    sim.terrain.terrain = terrain
+    sim.new_mission({})
+    sim.coverage_done = True
+    sim.send_drone((8, 4))
+    for _ in range(64 * 10):
+        sim.update(1 / 64)
+    assert sim.drone.pos == (8, 4)               # straight over the ridge
+    sim.send_drone((8, 0))
+    assert not sim.drone.moving                  # peaks stay off-limits
+
+
+def test_drone_searches_mountain_tiles_and_finds_a_hiker_there():
+    sim = Simulation(9, 9, speed=2.0, seed=0, log=lambda *_: None, acceleration=None)
+    terrain = [[EMPTY] * 9 for _ in range(9)]
+    for y in range(9):
+        for x in range(5, 9):
+            terrain[y][x] = MOUNTAIN             # a whole mountain range
+    sim.terrain.terrain = terrain
+    sim.new_mission({(7, 7): "HIKER"})           # deep inside the range
+    for _ in range(64 * 120):
+        sim.update(1 / 64)
+        if sim.mission.found:
+            break
+    assert sim.mission.found == (7, 7)
+
+
+def test_hiker_probability_map_leans_to_high_ground():
+    """On the same map, a hiker's map puts far more weight on high ground than a tourist's."""
+    def high_share(sim):
+        pm, el = sim.probability_map, sim.terrain.elevation
+        return sum(pm[y][x] for y in range(40) for x in range(50)
+                   if (el[y][x] - LOW) / (HIGH - LOW) >= 0.55)
+    for seed in range(4):
+        maps = {}
+        for kind in ("HIKER", "TOURIST"):
+            sim = Simulation(50, 40, seed=seed, log=lambda *_: None)
+            sim.post_lkp_setup((25, 20), person_type=kind)
+            maps[kind] = sim
+        assert high_share(maps["HIKER"]) > 1.5 * high_share(maps["TOURIST"])
+        hiker = maps["HIKER"]
+        assert all(hiker.probability_map[y][x] == 0 for y in range(40) for x in range(50)
+                   if hiker.terrain.terrain[y][x] == MOUNTAIN_TOP)   # never on a peak
