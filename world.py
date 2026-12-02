@@ -215,7 +215,8 @@ class TerrainMap:
         all open tiles), cut a pass through the fewest blocking tiles to the
         largest open area, so the drone always has room to search.
         """
-        self.clear(pos)
+        if self.terrain[pos[1]][pos[0]] in BLOCKING_TILES:   # trees, water and slopes are fine to fly from
+            self.clear(pos)
         open_tiles = {(x, y) for y in range(self.height) for x in range(self.width)
                       if self.terrain[y][x] not in BLOCKING_TILES}
         if len(self.reachable_from(pos)) >= min_share * len(open_tiles):

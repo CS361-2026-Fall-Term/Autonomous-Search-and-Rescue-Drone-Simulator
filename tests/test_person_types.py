@@ -201,11 +201,22 @@ def test_clock_stops_once_the_person_is_found_and_restarts_each_mission():
     assert sim.elapsed == 0.25
 
 
-def test_hours_are_shown_with_decimals():
+def test_hours_are_shown_as_a_clock():
     from sidebar import format_hours
-    assert format_hours(0.0) == "0.000 h"
-    assert format_hours(43 / 3600) == "0.012 h"
-    assert format_hours(1.5) == "1.50 h"
+    assert format_hours(0.0) == "0:00:00"
+    assert format_hours(43 / 3600) == "0:00:43"
+    assert format_hours(2.5 + 43 / 3600) == "2:30:43"
+
+
+def test_time_since_seen_adds_mission_time_to_the_time_entered_at_setup():
+    sim = Simulation(7, 7, seed=0, log=lambda *_: None)
+    sim.terrain.terrain = [[EMPTY] * 7 for _ in range(7)]
+    sim.setup_elapsed_hours = 2.5
+    sim.new_mission({(6, 6): "HIKER"})
+    sim.coverage_done = True
+    for _ in range(60 * 4):
+        sim.update(1 / 4)                       # one minute of searching
+    assert abs(sim.hours_since_seen - (2.5 + 60 / 3600)) < 1e-9
 
 
 
@@ -297,32 +308,79 @@ def test_sidebar_rows_never_overlap_their_labels():
         assert label.right <= panel.rect.width
 
 
-def test_lkp_setup_controls_support_dropdown_and_elapsed_time():
+def make_panel():
     import os
     os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
     import pygame
     from sidebar import Sidebar
     pygame.init()
-    panel = Sidebar(250, 800)
+    return Sidebar(250, 800)
 
+
+def test_person_menu_opens_picks_an_option_and_closes():
+    panel = make_panel()
     assert panel.handle_setup_click(panel.person_selector_rect.center)
     assert panel.person_dropdown_open
-    panel.person_option_rects = {
-        "HIKER": pygame.Rect(panel.person_selector_rect.left,
-                             panel.person_selector_rect.bottom,
-                             panel.person_selector_rect.width, 34)
-    }
     assert panel.handle_setup_click(panel.person_option_rects["HIKER"].center)
     assert panel.selected_person_type == "HIKER"
     assert not panel.person_dropdown_open
 
-    assert panel.handle_setup_click(panel.time_input_rect.center)
-    assert panel.editing_elapsed_time
-    for digit in "130":
-        event = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_0, unicode=digit)
-        assert panel.handle_setup_key(event)
-    assert panel.elapsed_minutes == 90
-    assert panel.elapsed_text == "1:30"
+
+def test_clicking_away_closes_the_menu_without_changing_the_choice():
+    panel = make_panel()
+    panel.handle_setup_click(panel.person_selector_rect.center)
+    assert panel.handle_setup_click((600, 400))            # on the map: closes the menu, doesn't start
+    assert not panel.person_dropdown_open
+    assert panel.selected_person_type == "TOURIST"
+
+
+def test_person_menu_works_with_the_keyboard():
+    import pygame
+    panel = make_panel()
+    panel.handle_setup_click(panel.person_selector_rect.center)
+    key = lambda k: pygame.event.Event(pygame.KEYDOWN, key=k)
+    assert panel.handle_setup_key(key(pygame.K_UP))        # Tourist -> Swimmer
+    assert panel.handle_setup_key(key(pygame.K_RETURN))
+    assert panel.selected_person_type == "SWIMMER"
+    assert not panel.handle_setup_key(key(pygame.K_UP))    # menu closed: keys are left for the game
+
+
+def test_hours_and_minutes_arrows_change_the_time():
+    panel = make_panel()                                   # starts at 1:00
+    panel.handle_setup_click(panel.time_steppers[("hours", +1)].center)
+    assert panel.elapsed_minutes == 120
+    panel.handle_setup_click(panel.time_steppers[("minutes", +1)].center)
+    assert panel.elapsed_minutes == 125
+    panel.handle_setup_click(panel.time_steppers[("minutes", -1)].center)
+    panel.handle_setup_click(panel.time_steppers[("minutes", -1)].center)
+    assert panel.elapsed_minutes == 115                    # 1:55: minutes borrow from the hour
+
+
+def test_time_never_goes_below_zero_or_above_the_limit():
+    from sidebar import MAX_ELAPSED_HOURS
+    panel = make_panel()
+    for _ in range(5):
+        panel.step_elapsed("hours", -1)
+    assert panel.elapsed_minutes == 0
+    for _ in range(200):
+        panel.step_elapsed("hours", +1)
+    assert panel.elapsed_minutes == MAX_ELAPSED_HOURS * 60
+
+
+def test_mouse_wheel_over_a_box_changes_it():
+    panel = make_panel()
+    assert panel.handle_setup_wheel(panel.minutes_rect.center, 1)
+    assert panel.elapsed_minutes == 65
+    assert panel.handle_setup_wheel(panel.hours_rect.center, -1)
+    assert panel.elapsed_minutes == 5
+    assert not panel.handle_setup_wheel((600, 400), 1)     # elsewhere: nothing happens
+
+
+def test_setup_controls_stay_inside_the_status_area():
+    panel = make_panel()
+    for rect in (panel.person_selector_rect, panel.hours_rect, panel.minutes_rect):
+        assert panel.rect.contains(rect)
+        assert rect.bottom <= panel.divider_ys[1]
 
 
 def test_start_screen_text_stays_inside_the_sidebar():

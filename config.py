@@ -16,7 +16,7 @@ LOOK_AHEAD = 1.2            # tiles along the route the drone faces, so it turns
 REST_TIME = 0.15            # seconds hovering before the drone counts as stopped (starts its next flight from 0)
 
 # --- Battery ---
-BATTERY_CAPACITY = 360.0    # seconds the drone can hover on a full charge (flying uses it faster)
+BATTERY_CAPACITY = 240.0    # seconds the drone can hover on a full charge (flying uses it faster)
 MOVE_DRAIN = 0.25           # flying at cruise speed uses 25% more charge than hovering
 CLIMB_DRAIN = 0.01          # extra seconds of charge per metre climbed (descending is free)
 RETURN_RESERVE = 0.05       # head home in time to land with at least 5% left

@@ -9,6 +9,7 @@ input and dt each frame, then draws its state with renderer.py.
 import math
 import random
 
+from astar import astar
 from battery import Battery, routes_home
 from config import (MAP_WIDTH, MAP_HEIGHT, DRONE_SPEED, DRONE_ACCELERATION, DRONE_SENSOR_RADIUS,
                     TURN_SPEED, TURN_SMOOTHING, LOOK_AHEAD, REST_TIME, EQUAL_SPEED_ALL_DIRECTIONS,
@@ -19,7 +20,7 @@ from probability import build_probability_map, person_spawn_map, normalize
 from rover import Rover, SUCCESS, STUCK
 from target_identifier import (place_objects, BLOCKING_TILES, is_person, heading_toward,
                                PERSON_TYPE_WEIGHTS, DEFAULT_OBJECT_COUNTS)
-from world import TerrainMap
+from world import TerrainMap, MIN_START_AREA_SHARE
 
 # How a mission ended (Simulation.outcome). None while the mission is still running.
 OUTCOME_FOUND = "found"                         # person identified
@@ -55,6 +56,8 @@ def box_tiles(corner_a: tuple, corner_b: tuple, start_near: tuple = None) -> lis
             tiles += [(x, y) for y in lane]
     return tiles
 
+
+START_CLEAR_RADIUS = 5   # tiles around the launch point kept free of objects, so nothing is found at once
 
 class Drone:
     def __init__(self, pos: tuple):
@@ -162,7 +165,11 @@ class Simulation:
             counts = {kind: 1, **{t: n for t, n in DEFAULT_OBJECT_COUNTS.items() if not is_person(t)}}
             cut_off = [(x, y) for y in range(terrain.height) for x in range(terrain.width)
                        if (x, y) not in visible]
-            objects = place_objects(terrain.terrain, counts, exclude=[self.drone.pos] + cut_off,
+            near_start = [(x, y) for y in range(terrain.height) for x in range(terrain.width)
+                          if max(abs(x - self.drone.pos[0]), abs(y - self.drone.pos[1])) <= START_CLEAR_RADIUS]
+            if len(visible) - len(set(near_start) & visible) < 4 * sum(counts.values()):
+                near_start = [self.drone.pos]   # tiny map: only keep the launch tile itself free
+            objects = place_objects(terrain.terrain, counts, exclude=near_start + cut_off,
                                     seed=self.rng.randrange(2**32), people_on_mountains=True,
                                     spawn_map=lambda _: spawn)
         else:
@@ -248,7 +255,33 @@ class Simulation:
         elif elapsed_minutes is not None:
             self.elapsed_minutes = max(0, int(elapsed_minutes))
             self.setup_elapsed_hours = self.elapsed_minutes / 60.0
+        # The drone launches from the last known position (or the nearest tile it can start on),
+        # and that's also "home" for the battery.
+        self.start = self._start_tile_near(lkp)
+        self.drone.pos = self.start
+        self.drone.route = None
+        self.drone.speed = 0.0
         self.new_mission()
+
+    def _start_tile_near(self, tile: tuple) -> tuple:
+        """
+        tile itself, or if the drone can't start there (a mountain peak, or a pocket cut
+        off by peaks), the nearest tile in the main open area.
+        """
+        terrain = self.terrain
+        open_tiles = [(x, y) for y in range(terrain.height) for x in range(terrain.width)
+                      if terrain.terrain[y][x] not in BLOCKING_TILES]
+        enough = MIN_START_AREA_SHARE * len(open_tiles)
+        by_distance = sorted(open_tiles, key=lambda t: (t[0] - tile[0]) ** 2 + (t[1] - tile[1]) ** 2)
+        checked = set()
+        for candidate in by_distance:
+            if candidate in checked:
+                continue
+            area = terrain.reachable_from(candidate)
+            if len(area) >= enough:
+                return candidate
+            checked |= area          # the whole pocket is too small: skip the rest of it
+        return tile
 
     # --- Operator input ---
     
@@ -304,8 +337,14 @@ class Simulation:
         tiles = [t for t in tiles if t is not None]
         if not tiles or self.mission is None or not self._accepting_orders():
             return
-        interrupted = [self.current_target] if self.current_target is not None else []
-        self.targets = tiles[1:] + interrupted + self.targets
+        if tiles == [self.current_target]:   # clicked the tile it's already flying to: nothing new
+            return
+        interrupted = ([self.current_target]
+                       if self.current_target is not None and self.current_target not in tiles else [])
+        # Each tile is queued once: clicking a queued tile again moves it up instead of adding a copy.
+        new = set(tiles) | set(interrupted)
+        earlier = [t for t in self.targets if t not in new]
+        self.targets = tiles[1:] + interrupted + earlier
         self.current_target = tiles[0]
         self.send_drone(self.current_target)
 
@@ -454,7 +493,10 @@ class Simulation:
         battery_consumed = 100.0 - self.battery.percent
         percent_scanned = getattr(self.mission, "percent_searched", 0.0)
         success = self.outcome == OUTCOME_FOUND
+        found_at = next((pos for pos, kind in self.mission.objects.items() if is_person(kind)), None)
         self.mission_summary = {
+            "person_type": self.person_label() or PERSON_LABELS.get(self.person_type, "Person"),
+            "found_at": found_at if success else None,   # the person's tile, only when they were found
             "battery_consumed": round(max(0.0, battery_consumed), 1),
             "time_elapsed": self.elapsed,
             "tiles_checked": len(self.mission.searched),
@@ -597,6 +639,11 @@ class Simulation:
                 f'Battery: {self.battery.percent:.0f}%{self._battery_note()}')
 
     @property
+    def hours_since_seen(self) -> float:
+        """Time since the person was last seen: the time entered at setup plus mission time."""
+        return self.setup_elapsed_hours + self.elapsed / 3600
+
+    @property
     def elapsed_hours(self) -> float:
         """Mission time so far, in hours (real time: 3600 seconds is one hour)."""
         return self.elapsed / 3600
@@ -642,9 +689,12 @@ class Simulation:
         stops_there: the drone brakes to a stop at tile (operator destinations, inspections);
         exploration flights keep their speed into the next leg.
         """
+        old = self.drone.route
         self.drone.route = None
         self.look_at = None   # a new flight cancels any pending look at a mountain tile
         if tile == self.drone.pos:
+            if old is not None and old.next_cell is not None and old.step_progress > 0:
+                self._turn_back(old, tile)   # partway out of this tile: fly back into it
             return True
 
         rover = Rover(self.grid, self.drone.pos, tile,
@@ -656,8 +706,43 @@ class Simulation:
             return False
 
         rover.plan_ahead()   # know the first cell now, so drawing can move toward it
+        self._finish_current_step(old, rover, tile)
         self.drone.route = rover
         return True
+
+    def _turn_back(self, old, tile):
+        """
+        The new destination is the tile the drone is partway out of. Turn around on
+        the spot and fly back into it, from where it is drawn now (no snap back).
+        """
+        step_to, cost, done = old.next_cell, old._step_cost(), old._step_timer
+        self.drone.pos = step_to          # fly the step in reverse: from step_to back to tile
+        rover = Rover(self.grid, step_to, tile,
+                      sensor_radius=DRONE_SENSOR_RADIUS, speed=self.speed,
+                      diagonal_cost=math.sqrt(2) if EQUAL_SPEED_ALL_DIRECTIONS else 1.0,
+                      acceleration=self.acceleration, start_speed=0.0, brake_at_goal=True)
+        rover.plan_ahead()
+        rover._step_timer = max(0.0, cost - done)
+        self.drone.route = rover
+
+    def _finish_current_step(self, old, rover, tile):
+        """
+        A new route was planned while the drone was partway into a step. Keep that
+        step (and how far along it the drone is) instead of starting again from the
+        cell it is leaving: otherwise every replan snaps the drone back, and clicking
+        quickly keeps it stuck in place. If the new route goes another way, the drone
+        finishes the step first, then turns.
+        """
+        if old is None or old.next_cell is None or old.step_progress <= 0 or not rover.path:
+            return
+        step_to = old.next_cell
+        if len(rover.path) < 2 or rover.path[1] != step_to:
+            onward, _ = astar(self.grid, step_to, tile)
+            if onward is None:
+                return
+            rover.path = [self.drone.pos] + onward
+            rover.current_target = tile
+        rover._step_timer = old._step_timer
 
     def _explore(self):
         """Idle drone: fly to the nearest tile it has not seen yet."""

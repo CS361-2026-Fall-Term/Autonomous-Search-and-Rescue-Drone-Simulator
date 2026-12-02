@@ -18,9 +18,21 @@ def test_astar_takes_diagonals():
 
 
 def test_astar_path_is_shortest_with_diagonals():
-    # Chebyshev distance from (0, 0) to (5, 2) is 5, so the path has 6 cells.
+    # 2 diagonal steps and 3 straight ones get from (0, 0) to (5, 2): 6 cells.
     path, _ = astar(make_grid(), (0, 0), (5, 2))
     assert len(path) == 6
+
+
+def test_astar_goes_straight_to_a_tile_in_line():
+    # A diagonal step is longer than a straight one, so no zigzag or V-shaped detour.
+    path, _ = astar(make_grid(), (0, 2), (5, 2))
+    assert path == [(x, 2) for x in range(6)]
+
+
+def test_astar_path_has_the_fewest_diagonals_needed():
+    path, _ = astar(make_grid(), (0, 0), (5, 2))
+    diagonals = sum(1 for a, b in zip(path, path[1:]) if a[0] != b[0] and a[1] != b[1])
+    assert diagonals == 2
 
 
 def test_astar_unreachable_returns_none():

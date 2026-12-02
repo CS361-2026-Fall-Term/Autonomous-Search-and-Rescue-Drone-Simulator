@@ -1,14 +1,18 @@
 import heapq
+import math
 
 
-def heuristic(a: tuple, b: tuple) -> int:
+DIAGONAL_COST = math.sqrt(2)   # a diagonal step is this much longer than a straight one
+
+
+def heuristic(a: tuple, b: tuple) -> float:
     """
-    Chebyshev distance between two grid cells.
-
-    Matches 8-connected movement where a diagonal step costs the same as a
-    straight one, so it never overestimates and A* paths stay shortest.
+    Octile distance between two grid cells: the length of the shortest 8-connected
+    path on open ground, with diagonal steps costing DIAGONAL_COST. It never
+    overestimates, so A* paths stay shortest.
     """
-    return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
+    dx, dy = abs(a[0] - b[0]), abs(a[1] - b[1])
+    return max(dx, dy) + (DIAGONAL_COST - 1) * min(dx, dy)
 
 
 def astar(grid, start: tuple, goal: tuple) -> tuple:
@@ -50,7 +54,8 @@ def astar(grid, start: tuple, goal: tuple) -> tuple:
             return path, explored
 
         for neighbor in grid.get_neighbors(*current):
-            tentative_g = g_score[current] + 1
+            diagonal = neighbor[0] != current[0] and neighbor[1] != current[1]
+            tentative_g = g_score[current] + (DIAGONAL_COST if diagonal else 1)
             if tentative_g < g_score.get(neighbor, float("inf")):
                 came_from[neighbor] = current
                 g_score[neighbor] = tentative_g
