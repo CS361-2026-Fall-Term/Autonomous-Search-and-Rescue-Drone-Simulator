@@ -136,10 +136,10 @@ def test_map_picture_is_made_once_per_map(renderer):
     assert renderer._get_backdrop(terrain) is not first      # new map, new picture
 
 
-def test_contour_lines_are_on_at_start_and_toggle(renderer):
-    assert renderer.views["contours"]
+def test_contour_lines_are_off_at_start_and_toggle(renderer):
+    assert not renderer.views["contours"]     # every layer starts off
     renderer.toggle_view("contours")
-    assert not renderer.views["contours"]
+    assert renderer.views["contours"]
 
 
 def test_clicking_a_layer_row_names_that_layer(renderer):

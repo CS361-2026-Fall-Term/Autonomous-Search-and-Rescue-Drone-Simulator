@@ -6,7 +6,7 @@ standard one, and that nothing else changes when you switch drones.
 """
 
 from target_identifier import (
-    EMPTY, TREE, MOUNTAIN,
+    EMPTY, TREE, MOUNTAIN, MOUNTAIN_TOP,
     DRONE_TREE_MULTIPLIERS, TREE_FACTOR,
     tree_factor, starting_probabilities,
     get_visibility, inspect, scan,
@@ -40,11 +40,14 @@ def test_drone_type_does_not_matter_without_trees():
         assert get_visibility(grid, (2, 0), (2, 3), "S", drone_type) == 100
 
 
-def test_mountains_still_block_every_drone():
+def test_peaks_still_block_every_drone():
     grid = make_grid(EMPTY)
-    grid[1][2] = MOUNTAIN
+    grid[1][2] = MOUNTAIN_TOP
     for drone_type in DRONE_TREE_MULTIPLIERS:
         assert get_visibility(grid, (2, 0), (2, 3), "S", drone_type) == 0
+    grid[1][2] = MOUNTAIN                     # ordinary mountains: the drone sees over them
+    for drone_type in DRONE_TREE_MULTIPLIERS:
+        assert get_visibility(grid, (2, 0), (2, 3), "S", drone_type) == 100
 
 
 def test_drone_type_does_not_change_priors():

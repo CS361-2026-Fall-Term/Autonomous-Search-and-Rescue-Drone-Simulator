@@ -1,7 +1,7 @@
 import pytest
 
 from target_identifier import (
-    EMPTY, TREE, MOUNTAIN, BIG_MOUNTAIN, BIG_MOUNTAIN_PART,
+    EMPTY, TREE, MOUNTAIN, MOUNTAIN_TOP, BIG_MOUNTAIN, BIG_MOUNTAIN_PART,
     heading_from_move,
     heading_toward,
     smoothed_heading,
@@ -129,17 +129,18 @@ def test_two_trees_reduce_visibility_to_25():
     assert get_visibility(grid, (2, 0), (2, 3), "S") == 25
 
 
-def test_mountain_blocks_visibility():
+def test_peak_blocks_visibility():
     grid = make_empty_grid()
-    grid[1][2] = MOUNTAIN
+    grid[1][2] = MOUNTAIN_TOP
     assert get_visibility(grid, (2, 0), (2, 3), "S") == 0
 
 
-def test_big_mountain_tiles_block_visibility():
-    for tile in (BIG_MOUNTAIN, BIG_MOUNTAIN_PART):
+def test_ordinary_mountain_tiles_do_not_block_visibility():
+    # The drone flies above ordinary mountains, so only the peaks block its view.
+    for tile in (MOUNTAIN, BIG_MOUNTAIN, BIG_MOUNTAIN_PART):
         grid = make_empty_grid()
         grid[1][2] = tile
-        assert get_visibility(grid, (2, 0), (2, 3), "S") == 0
+        assert get_visibility(grid, (2, 0), (2, 3), "S") == 100
 
 
 def test_obstacle_in_target_cell_does_not_block_itself():
@@ -303,13 +304,13 @@ def test_place_objects_counts():
     assert types.count("ROCK") == 2
 
 
-def test_place_objects_avoids_mountains_and_excluded():
+def test_place_objects_avoids_peaks_and_excluded():
     grid = make_empty_grid()
     for x in range(5):
-        grid[2][x] = MOUNTAIN
+        grid[2][x] = MOUNTAIN_TOP
     objects = place_objects(grid, {"ROCK": 10}, exclude=[(0, 0)], seed=2)
     for (x, y) in objects:
-        assert grid[y][x] != MOUNTAIN
+        assert grid[y][x] != MOUNTAIN_TOP
         assert (x, y) != (0, 0)
 
 
@@ -416,9 +417,9 @@ def test_tree_halves_diagonal_visibility():
     assert get_visibility(grid, (0, 0), (3, 3), "SE") == 50
 
 
-def test_mountain_blocks_diagonal_visibility():
+def test_peak_blocks_diagonal_visibility():
     grid = make_empty_grid()
-    grid[2][2] = MOUNTAIN
+    grid[2][2] = MOUNTAIN_TOP
     assert get_visibility(grid, (0, 0), (3, 3), "SE") == 0
     assert get_visibility(grid, (0, 0), (2, 1), "SE") == 100   # off the blocked line
 

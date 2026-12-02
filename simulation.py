@@ -151,10 +151,9 @@ class Simulation:
             self.grid, self.start, math.sqrt(2) if EQUAL_SPEED_ALL_DIRECTIONS else 1.0,
             altitude=self.terrain.clearance_altitude)
         terrain = self.terrain
-        # Only where the drone can get to, or the person could never be found.
-        # People can also be on the edge of a mountain range, where the drone can still see them.
-        reachable = terrain.reachable_from(self.drone.pos)
-        visible = reachable | self.mountain_edge(reachable)
+        # Only where the drone can fly to, or the person could never be found. The drone can
+        # fly over ordinary mountain tiles, so only the peaks (and anything cut off by them) are left out.
+        visible = terrain.reachable_from(self.drone.pos)
         if objects is None:
             # Pick who is missing first: their profile decides where they are likely to be,
             # and the operator (and so the drone) knows it, like a real lost-person profile.
@@ -671,14 +670,7 @@ class Simulation:
         candidates = [t for t in m.search_candidates(self.drone.pos) if t not in self.unreachable]
         for tile in candidates[:10]:
             if self.terrain.terrain[tile[1]][tile[0]] in BLOCKING_TILES:
-                # Can't fly onto a mountain, but someone on its edge can be seen from beside it.
-                lookout = self._lookout_for(tile)
-                if lookout is not None and self._fly_to(lookout, stops_there=True):
-                    self.look_at = tile
-                    self.log(f"Checking mountain tile {tile} from {lookout}")
-                    if not self.drone.moving:   # already beside it
-                        self._look_at_mountain()
-                    return
+                pass   # a mountain peak: no-fly and no-person zone, nothing to search there
             elif self._fly_to(tile):
                 self.log(f"Exploring toward {tile}")
                 return
