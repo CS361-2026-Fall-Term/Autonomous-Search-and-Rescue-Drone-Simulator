@@ -374,6 +374,7 @@ class Sidebar:
         elapsed_text = f"{hours:d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:d}:{seconds:02d}"
         stats = [
             ("Person Type", summary.get("person_type", "Unknown")),
+            ("Found At", str(summary["found_at"]) if summary.get("found_at") else "Not found"),
             ("Battery Consumed", f"{summary['battery_consumed']:.1f}%"),
             ("Time Elapsed", elapsed_text),
             ("Tiles Checked", str(summary["tiles_checked"])),

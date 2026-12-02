@@ -493,8 +493,10 @@ class Simulation:
         battery_consumed = 100.0 - self.battery.percent
         percent_scanned = getattr(self.mission, "percent_searched", 0.0)
         success = self.outcome == OUTCOME_FOUND
+        found_at = next((pos for pos, kind in self.mission.objects.items() if is_person(kind)), None)
         self.mission_summary = {
             "person_type": self.person_label() or PERSON_LABELS.get(self.person_type, "Person"),
+            "found_at": found_at if success else None,   # the person's tile, only when they were found
             "battery_consumed": round(max(0.0, battery_consumed), 1),
             "time_elapsed": self.elapsed,
             "tiles_checked": len(self.mission.searched),

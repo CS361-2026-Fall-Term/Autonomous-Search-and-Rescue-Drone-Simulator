@@ -769,6 +769,16 @@ def test_summary_is_titled_and_names_the_person_type():
     sim = make_sim(objects={(0, 3): "HIKER"})  # in view at the start: found at once
     assert sim.mission_summary["person_type"] == "Hiker"
 
+def test_summary_gives_where_the_person_was_found():
+    sim = make_sim(objects={(0, 3): "HIKER"})
+    assert sim.mission_summary["found_at"] == (0, 3)
+
+
+def test_summary_has_no_location_when_the_person_wasnt_found():
+    sim = make_sim(objects={(6, 6): "HIKER"})
+    sim.end_mission("low_battery", "Landed at home with a low battery.")
+    assert sim.mission_summary["found_at"] is None
+
 
 def test_undiscovered_objects_are_hidden_at_start():
     import os
