@@ -675,3 +675,108 @@ def test_simulation_waits_safely_for_last_known_position():
     sim.reset_drone_pos()
     sim.post_lkp_setup((5, 4))
     assert sim.mission is not None
+
+
+# --- Clicking quickly ---
+
+def test_clicking_the_same_tile_quickly_still_gets_there():
+    sim = make_sim(width=12, height=7, acceleration=3.0)
+    for _ in range(64):                        # click every 0.1 s for 6.4 s
+        sim.push_target([(10, 3)])
+        run_for(sim, 0.1, dt=1 / 60)
+    assert sim.drone.pos == (10, 3)
+    assert sim.targets == []                   # repeat clicks didn't pile up in the queue
+
+
+def test_new_click_mid_step_keeps_the_step_instead_of_snapping_back():
+    sim = make_sim(width=12, height=7)
+    sim.push_target([(10, 3)])
+    run_for(sim, 0.25)                         # halfway into a step
+    before = sim.drone_draw_pos()
+    sim.push_target([(10, 5)])                 # new destination
+    after = sim.drone_draw_pos()
+    assert abs(after[0] - before[0]) < 1e-9 and abs(after[1] - before[1]) < 1e-9
+
+
+def test_new_click_the_other_way_finishes_the_step_then_turns():
+    sim = make_sim(width=12, height=7)
+    sim.push_target([(10, 0)])
+    run_for(sim, 2.25)                         # a few tiles out, halfway into a step
+    step_to = sim.drone.route.next_cell
+    sim.push_target([(0, 3)])                  # behind the drone
+    assert sim.drone.route.next_cell == step_to
+    visited = set()
+    for _ in range(640):                       # up to 10 s
+        run_for(sim, 1 / 64)
+        visited.add(sim.drone.pos)
+    assert (0, 3) in visited
+
+
+def test_clicking_the_tile_being_left_turns_back_without_snapping():
+    sim = make_sim(width=12, height=7)
+    sim.push_target([(10, 0)])
+    run_for(sim, 0.25)                         # halfway out of (0, 0)
+    before = sim.drone_draw_pos()
+    sim.push_target([(0, 0)])
+    after = sim.drone_draw_pos()
+    assert abs(after[0] - before[0]) < 1e-9 and abs(after[1] - before[1]) < 1e-9
+    run_for(sim, 0.3)                          # half a tile back at 2 tiles/s
+    assert sim.drone.pos == (0, 0)
+
+
+def test_a_queued_tile_is_never_queued_twice():
+    sim = make_sim(width=12, height=7)
+    for tile in [(10, 1), (10, 5), (10, 1), (10, 5), (2, 5)]:
+        sim.push_target([tile])
+    queue = [sim.current_target] + sim.targets
+    assert len(queue) == len(set(queue))
+
+
+
+# --- Final fixes: launch point, summary, hidden objects ---
+
+def make_full_size_sim(seed=3):
+    return Simulation(config.MAP_WIDTH, config.MAP_HEIGHT, seed=seed, log=lambda *_: None)
+
+
+def test_drone_launches_from_the_last_known_position():
+    sim = make_full_size_sim()
+    lkp = next((x, y) for y in range(20, 30) for x in range(20, 30)
+               if sim.terrain.terrain[y][x] != MOUNTAIN_TOP)
+    sim.post_lkp_setup(lkp)
+    assert sim.drone.pos == lkp
+    assert sim.start == lkp                    # and the battery flies home there
+
+
+def test_drone_launches_next_to_a_peak_it_cant_start_on():
+    sim = make_full_size_sim()
+    sim.terrain.terrain[25][25] = MOUNTAIN_TOP
+    sim.post_lkp_setup((25, 25))
+    x, y = sim.drone.pos
+    assert sim.terrain.terrain[y][x] != MOUNTAIN_TOP
+    assert max(abs(x - 25), abs(y - 25)) <= 2
+
+
+def test_nothing_is_placed_right_next_to_the_launch_point():
+    for seed in range(5):
+        sim = make_full_size_sim(seed)
+        sim.post_lkp_setup((25, 20))
+        for (x, y) in sim.mission.objects:
+            assert max(abs(x - 25), abs(y - 20)) > 5
+
+
+def test_summary_is_titled_and_names_the_person_type():
+    sim = make_sim(objects={(0, 3): "HIKER"})  # in view at the start: found at once
+    assert sim.mission_summary["person_type"] == "Hiker"
+
+
+def test_undiscovered_objects_are_hidden_at_start():
+    import os
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    import pygame
+    from renderer import Renderer
+    pygame.init()
+    renderer = Renderer(pygame.display.set_mode((1250, 800)), 50, 40, 250)
+    assert renderer.show_hidden_objects is False
+    renderer.close()
+    pygame.quit()

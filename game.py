@@ -23,7 +23,7 @@ import sys
 import time
 import pygame
 
-from config import (SCREEN_WIDTH, SCREEN_HEIGHT, SIDEBAR_WIDTH, FPS, WINDOW_TITLE,
+from config import (SCREEN_HEIGHT, SIDEBAR_WIDTH, FPS, WINDOW_TITLE,
                     MAP_WIDTH, MAP_HEIGHT, MAX_FRAME_DT)
 from renderer import Renderer, IMAGE_DIR
 from resources import resource_path
@@ -88,11 +88,19 @@ class Game:
         self.frame_times = []   # seconds per frame, for the FPS report on exit (PBI-10)
 
     def start_size(self) -> tuple:
-        """The usual window size, scaled for the screen, but never taller or wider than 90% of it."""
+        """
+        A window the map fits exactly, with no empty space around it: the panel plus
+        whole tiles. SCREEN_HEIGHT tall if the screen allows, never more than 90% of it.
+        (On a screen too small for that, the window keeps its minimum height instead.)
+        """
         desktop_w, desktop_h = pygame.display.get_desktop_sizes()[0]
-        w, h = SCREEN_WIDTH * self.ui_scale, SCREEN_HEIGHT * self.ui_scale
-        fit = min(1.0, 0.9 * desktop_w / w, 0.9 * desktop_h / h)
-        return round(w * fit), round(h * fit)
+        panel = round(SIDEBAR_WIDTH * self.ui_scale)
+        tile = int(min(SCREEN_HEIGHT * self.ui_scale / MAP_HEIGHT,
+                       0.9 * desktop_h / MAP_HEIGHT,
+                       (0.9 * desktop_w - panel) / MAP_WIDTH))
+        tile = max(4, tile)
+        min_height = min(round(MIN_WINDOW[1] * self.ui_scale), round(0.9 * desktop_h))
+        return panel + tile * MAP_WIDTH, max(tile * MAP_HEIGHT, min_height)
 
     def set_minimum_size(self):
         try:   # pygame 2.5+
@@ -174,6 +182,13 @@ class Game:
                     self.select_end = None
 
 
+    def _sync_setup(self):
+        """Copy the setup screen's choices (person type, time since last seen) to the simulation."""
+        panel = self.renderer.panel
+        self.sim.person_type = panel.selected_person_type
+        self.sim.elapsed_minutes = panel.elapsed_minutes
+        self.sim.setup_elapsed_hours = panel.elapsed_minutes / 60.0
+
     def get_lkp(self):
         still_checking = True
         while still_checking:
@@ -184,12 +199,17 @@ class Game:
             for event in pygame.event.get():
                 if self.handle_window_event(event):
                     continue
+                if event.type == pygame.QUIT:
+                    self.running = False
+                    return
+                if event.type == pygame.MOUSEWHEEL:
+                    if self.renderer.panel.handle_setup_wheel(pygame.mouse.get_pos(), event.y):
+                        self._sync_setup()
+                    continue
                 if event.type == pygame.MOUSEBUTTONDOWN:
                     if event.button == 1:
                         if self.renderer.panel.handle_setup_click(event.pos):
-                            self.sim.person_type = self.renderer.panel.selected_person_type
-                            self.sim.elapsed_minutes = self.renderer.panel.elapsed_minutes
-                            self.sim.setup_elapsed_hours = self.sim.elapsed_minutes / 60.0
+                            self._sync_setup()
                             continue
                         tile = self.renderer.screen_to_tile(event.pos)
                         if tile is not None:
@@ -202,13 +222,11 @@ class Game:
                             # self.sim.push_target([tile])
                             still_checking = False
                 elif event.type == pygame.KEYDOWN:
-                    self.renderer.panel.handle_setup_key(event)
-                    self.sim.elapsed_minutes = self.renderer.panel.elapsed_minutes
-                    self.sim.setup_elapsed_hours = self.sim.elapsed_minutes / 60.0
-                elif event.type == pygame.QUIT or (event.type == pygame.KEYDOWN
-                                            and event.key == pygame.K_ESCAPE):
-                    self.running = False
-                    return
+                    if self.renderer.panel.handle_setup_key(event):   # arrows / Enter / Esc in the open menu
+                        self._sync_setup()
+                    elif event.key == pygame.K_ESCAPE:
+                        self.running = False
+                        return
             pygame.display.flip()
             
         

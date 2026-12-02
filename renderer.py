@@ -44,12 +44,17 @@ SHADOW_OFFSET = (3, 4)                # pixels at cruise height and a 15 px tile
 SHADOW_ALPHA = 110
 TINT_ALPHA = 150                      # opacity of the elevation / probability color layers
 RESIZE_SETTLE = 0.3                   # seconds a new window size must last before the map is repainted
+SURROUND_SHRINK = 8                   # the map is shrunk this many times, blurred, then enlarged
+SURROUND_BLUR = 6                     # blur radius on the shrunken picture, in its pixels
+SURROUND_DIM = 225                    # brightness of the blurred surround (255 = as bright as the map)
 
 DRONE_IMAGE_FACING = 90         # direction the drone image faces as drawn (90 = north): its wide side is the front
 DRONE_WIDTH_TILES = 1.1         # drone image width, in tiles; height keeps the image's own proportions
 ICON_HEIGHT_TILES = 1.75        # height of the person, animal, rock, and "?" icons, in tiles
 ROTATION_STEP = 5               # rotated drone images are cached every 5 degrees
 CONE_DETAIL = 6                 # points per tile the smooth cone is drawn at
+SEARCHED_DETAIL = 4             # pixels per tile the searched-area mask is drawn at before smoothing
+SEARCHED_SOFTNESS = 2           # blur radius in those pixels: rounds off the tile steps at the edge
 
 # Layers the operator can switch on and off (keys in game.py).
 VIEWS = ("elevation", "contours", "targets", "searched", "probability", "route")
@@ -114,7 +119,7 @@ class Renderer:
         self.ui_scale = ui_scale
         self.probability_map = None   # set by game.py once the last known position is picked
         self.p_max = None
-        self.show_hidden_objects = True   # Debug button: show objects the drone hasn't found yet
+        self.show_hidden_objects = False  # Debug button: show objects the drone hasn't found yet (off at start)
         self.views = {name: name in VIEWS_ON_AT_START for name in VIEWS}
 
         self.hovered = None    # tile under the mouse, set in update()
@@ -151,6 +156,7 @@ class Renderer:
 
         # Square tiles, as big as fit right of the panel; the map is centered there.
         area = pygame.Rect(panel_w, 0, width - panel_w, height)
+        self.map_area = area          # the map sits centered here; any space left over is its surround
         self.tile_w = self.tile_h = max(4, min(area.width // self.map_width, area.height // self.map_height))
         self.map_rect = pygame.Rect(0, 0, self.tile_w * self.map_width, self.tile_h * self.map_height)
         self.map_rect.center = area.center
@@ -183,6 +189,7 @@ class Renderer:
         self.drone_radius = drone_w / 2   # the heading marker sits just outside this
 
         self.tile_fills = {}   # color -> see-through tile-sized surface
+        self._searched_cache = (None, None)   # (key, picture) for the smooth searched-area shade
 
         self.line_w = max(1, round(self.ui_scale))
         self.route_w = max(3, round(self.tile_w * 0.25))
@@ -237,7 +244,7 @@ class Renderer:
 
         if sim.mission:
             if self.views["searched"]:
-                self._fill_tiles(sim.mission.searched, VISITED_COLOR, outline=False)
+                self._draw_searched(sim.mission.searched)
             if self.views["targets"]:
                 self._fill_tiles(sim.targets, QUEUED_TARGET_COLOR)
                 if sim.current_target is not None:
@@ -258,7 +265,7 @@ class Renderer:
                         self.show_hidden_objects, self.views, self.mouse_pos, waiting_for_lkp=lkp,
                         mission_summary=sim.mission_summary,
                         person=None if lkp else sim.person_label(),
-                        elapsed_hours=None if lkp else sim.elapsed_hours,
+                        elapsed_hours=None if lkp else sim.hours_since_seen,
                         setup_person_type=sim.person_type if lkp else None,
                         elapsed_minutes=sim.elapsed_minutes if lkp else None)
 
@@ -282,6 +289,7 @@ class Renderer:
         if key != self._backdrop_key:
             backdrop = pygame.Surface(self.screen.get_size()).convert()
             self.panel.draw_static(backdrop)
+            self._draw_surround(backdrop)
             backdrop.blit(self._satellite, self.map_rect.topleft)
             if tint == "elevation":
                 low, high = config.MIN_ELEVATION, config.MAX_ELEVATION
@@ -333,6 +341,7 @@ class Renderer:
         backdrop = pygame.Surface(self.screen.get_size()).convert()
         self.panel.draw_static(backdrop)
         if stretch_old and self._satellite is not None:
+            self._draw_surround(backdrop)
             backdrop.blit(pygame.transform.scale(self._satellite, self.map_rect.size), self.map_rect.topleft)
         else:
             label = self.loading_font.render("Loading map…", True, (189, 193, 198))
@@ -340,6 +349,31 @@ class Renderer:
         self.panel.draw_shadow(backdrop)
         self._backdrop_key = None
         return backdrop
+
+    def _draw_surround(self, backdrop: pygame.Surface):
+        """
+        When the window isn't the map's shape (fullscreen, maximized, or resized), fill
+        the space around the map with a blurred, dimmed copy of the map instead of
+        leaving empty bars. Blurring a shrunken copy and enlarging it is fast and soft.
+        Painted into the backdrop, so it costs nothing per frame.
+        """
+        area = self.map_area
+        if self.map_rect.contains(area):
+            return
+        small = (max(2, self.map_rect.width // SURROUND_SHRINK), max(2, self.map_rect.height // SURROUND_SHRINK))
+        blurred = pygame.transform.smoothscale(self._satellite, small)
+        if hasattr(pygame.transform, "gaussian_blur"):          # pygame-ce; plain pygame skips this step
+            blurred = pygame.transform.gaussian_blur(blurred, SURROUND_BLUR)
+        # Enlarge until it covers the whole area, keeping the map's proportions.
+        grow = max(area.width / self.map_rect.width, area.height / self.map_rect.height)
+        cover = pygame.Rect(0, 0, math.ceil(self.map_rect.width * grow), math.ceil(self.map_rect.height * grow))
+        cover.center = area.center
+        blurred = pygame.transform.smoothscale(blurred, cover.size)
+        blurred.fill((SURROUND_DIM,) * 3, special_flags=pygame.BLEND_RGB_MULT)
+        backdrop.set_clip(area)
+        backdrop.blit(blurred, cover.topleft)
+        pygame.draw.rect(backdrop, (0, 0, 0), self.map_rect.inflate(2, 2), 1)   # thin edge around the map
+        backdrop.set_clip(None)
 
     def _tint_layer(self, values, to_unit) -> pygame.Surface:
         """
@@ -360,6 +394,34 @@ class Renderer:
             fill.fill((*color[:3], FILL_ALPHA))
             self.tile_fills[color] = fill
         return self.tile_fills[color]
+
+    def _draw_searched(self, cells):
+        """
+        Shade the tiles the camera has covered as one smooth area with soft, rounded
+        edges instead of tile squares. The picture only changes when a tile is added
+        (or the window is resized), so it is cached between frames.
+        """
+        if not cells:
+            return
+        key = (len(cells), self.map_rect.size)
+        cached_key, picture = self._searched_cache
+        if cached_key != key:
+            d = SEARCHED_DETAIL
+            mask = np.zeros((self.map_width, self.map_height), dtype=np.uint8)   # [x, y], like surfarray
+            xs, ys = zip(*cells)
+            mask[list(xs), list(ys)] = FILL_ALPHA
+            small = pygame.Surface((self.map_width * d, self.map_height * d), pygame.SRCALPHA)
+            small.fill((*VISITED_COLOR, 0))
+            alpha = pygame.surfarray.pixels_alpha(small)
+            alpha[:] = np.repeat(np.repeat(mask, d, axis=0), d, axis=1)
+            del alpha                                    # unlock the surface
+            if hasattr(pygame.transform, "gaussian_blur"):   # pygame-ce
+                small = pygame.transform.gaussian_blur(small, SEARCHED_SOFTNESS)
+            else:                                        # plain pygame: shrink and enlarge to soften
+                small = pygame.transform.smoothscale(small, (self.map_width * 2, self.map_height * 2))
+            picture = pygame.transform.smoothscale(small, self.map_rect.size)
+            self._searched_cache = (key, picture)
+        self.screen.blit(picture, self.map_rect.topleft)
 
     def _fill_tiles(self, cells, color: tuple, outline: bool = True):
         """Shade tiles with a see-through color, optionally with a solid edge."""
