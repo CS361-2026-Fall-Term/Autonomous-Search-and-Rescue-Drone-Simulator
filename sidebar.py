@@ -12,6 +12,7 @@ import pygame
 import pygame.gfxdraw
 from mission import PERSON_LABELS
 
+import config
 from config import LOW_BATTERY
 
 # Google Maps colors
@@ -44,6 +45,8 @@ LAYERS = [                     # (view name, key, label), in key order
 ]
 MINUTE_STEP = 5           # the minutes box moves in 5-minute steps
 MAX_ELAPSED_HOURS = 72    # longest time since last seen the setup screen allows
+MAP_SIZE_MIN, MAP_SIZE_MAX, MAP_SIZE_STEP = 20, 100, 5   # map width / height on the setup screen, in tiles
+SETUP_HINT = "Click the map where the person was last seen."
 MENU_SHADOW = (210, 212, 216)
 
 SHORTCUTS = [
@@ -153,26 +156,49 @@ class Sidebar:
         self.person_dropdown_open = False
         self.highlighted_person = None            # option under the arrow keys while the menu is open
         self.elapsed_minutes = 60
+        self.editing_field = None                 # the box being typed into ("hours", "minutes", "width", "height")
+        self.edit_text = None                     # digits typed so far (None: nothing yet, value selected)
         self._mouse = (-1, -1)
 
-        self.person_selector_rect = pygame.Rect(pad, px(232), inner, px(40))
+        self.map_size = (config.MAP_WIDTH, config.MAP_HEIGHT)   # tiles, chosen before the mission
+
+        # Stacked under the title and hint: person type, time since last seen, map size.
+        self.setup_title = self._wrap("Set the last known position", self.headline_font, inner)
+        self.setup_hint = self._wrap(SETUP_HINT, self.body_font, inner, max_lines=3)
+        self.setup_hint_y = self.headline_y + len(self.setup_title) * self.headline_line_h + px(8)
+        y = self.setup_hint_y + len(self.setup_hint) * px(20) + px(8)
+        field_h, gap, caption_h = px(36), px(8), px(16)
+        box_w = (inner - px(8)) // 2
+
+        self.person_selector_rect = pygame.Rect(pad, y, inner, field_h)
         option_h = px(34)
         self.person_option_rects = {
             kind: pygame.Rect(pad, self.person_selector_rect.bottom + px(4) + i * option_h, inner, option_h)
             for i, kind in enumerate(self.setup_person_types)}
         self.person_menu_rect = pygame.Rect(pad, self.person_selector_rect.bottom + px(4),
                                             inner, option_h * len(self.setup_person_types))
+        y = self.person_selector_rect.bottom + gap
 
-        self.time_caption_y = px(282)
-        box_w = (inner - px(8)) // 2
-        self.hours_rect = pygame.Rect(pad, px(298), box_w, px(40))
-        self.minutes_rect = pygame.Rect(pad + box_w + px(8), px(298), box_w, px(40))
+        self.time_caption_y = y
+        self.hours_rect = pygame.Rect(pad, y + caption_h, box_w, field_h)
+        self.minutes_rect = pygame.Rect(pad + box_w + px(8), y + caption_h, box_w, field_h)
         self.time_input_rect = self.hours_rect.union(self.minutes_rect)
-        self.time_steppers = {}                   # (field, +1/-1) -> clickable arrow area
-        for field, rect in (("hours", self.hours_rect), ("minutes", self.minutes_rect)):
+        y = self.hours_rect.bottom + gap
+
+        self.size_caption_y = y
+        self.width_rect = pygame.Rect(pad, y + caption_h, box_w, field_h)
+        self.height_rect = pygame.Rect(pad + box_w + px(8), y + caption_h, box_w, field_h)
+        self.size_input_rect = self.width_rect.union(self.height_rect)
+        self.setup_bottom = self.width_rect.bottom
+
+        self.setup_boxes = {"hours": self.hours_rect, "minutes": self.minutes_rect,
+                            "width": self.width_rect, "height": self.height_rect}
+        self.steppers = {}                        # (field, +1/-1) -> clickable arrow area
+        arrow_h = (field_h - px(4)) // 2
+        for field, rect in self.setup_boxes.items():
             arrows_x = rect.right - px(26)
-            self.time_steppers[(field, +1)] = pygame.Rect(arrows_x, rect.top + px(2), px(24), px(18))
-            self.time_steppers[(field, -1)] = pygame.Rect(arrows_x, rect.top + px(20), px(24), px(18))
+            self.steppers[(field, +1)] = pygame.Rect(arrows_x, rect.top + px(2), px(24), arrow_h)
+            self.steppers[(field, -1)] = pygame.Rect(arrows_x, rect.top + px(2) + arrow_h, px(24), arrow_h)
 
     # --- Setup screen input ---
 
@@ -183,6 +209,23 @@ class Sidebar:
     @property
     def elapsed_minutes_part(self) -> int:
         return self.elapsed_minutes % 60
+
+    def step(self, field: str, direction: int):
+        """One step up (+1) or down (-1) in any of the setup boxes."""
+        if field in ("width", "height"):
+            w, h = self.map_size
+            value = (w if field == "width" else h) + direction * MAP_SIZE_STEP
+            value = max(MAP_SIZE_MIN, min(MAP_SIZE_MAX, value))
+            self.map_size = (value, h) if field == "width" else (w, value)
+        else:
+            self.step_elapsed(field, direction)
+
+    def at_limit(self, field: str, direction: int) -> bool:
+        """True if the box can't go any further that way (its arrow is greyed out)."""
+        if field in ("width", "height"):
+            value = self.map_size[0 if field == "width" else 1]
+            return value <= MAP_SIZE_MIN if direction < 0 else value >= MAP_SIZE_MAX
+        return self.elapsed_minutes <= 0 if direction < 0 else self.elapsed_minutes >= MAX_ELAPSED_HOURS * 60
 
     def step_elapsed(self, field: str, direction: int):
         """One step up or down: an hour in the hours box, MINUTE_STEP minutes in the minutes box."""
@@ -197,6 +240,7 @@ class Sidebar:
 
     def handle_setup_click(self, pos: tuple) -> bool:
         """A click on the setup screen. Returns True if a setup control used it."""
+        self.commit_typing()                       # clicking anywhere finishes typing into a box
         if self.person_dropdown_open:
             self.person_dropdown_open = False      # any click closes the menu...
             for kind, rect in self.person_option_rects.items():
@@ -207,25 +251,54 @@ class Sidebar:
             self.person_dropdown_open = True
             self.highlighted_person = self.selected_person_type
             return True
-        for (field, direction), rect in self.time_steppers.items():
+        for (field, direction), rect in self.steppers.items():
             if rect.collidepoint(pos):
-                self.step_elapsed(field, direction)
+                self.step(field, direction)
                 return True
-        return self.time_input_rect.collidepoint(pos)
+        for field, rect in self.setup_boxes.items():
+            if rect.collidepoint(pos):                 # click on the number: type a new one
+                self.editing_field, self.edit_text = field, None
+                return True
+        return False
+
+    def commit_typing(self):
+        """Use what was typed (kept within limits) and stop typing."""
+        field, text = self.editing_field, self.edit_text
+        self.editing_field, self.edit_text = None, None
+        if not field or not text:
+            return
+        value = int(text)
+        if field in ("width", "height"):
+            value = max(MAP_SIZE_MIN, min(MAP_SIZE_MAX, value))
+            w, h = self.map_size
+            self.map_size = (value, h) if field == "width" else (w, value)
+            return
+        hours, minutes = divmod(self.elapsed_minutes, 60)
+        if field == "hours":
+            hours = value
+        else:
+            minutes = min(59, value)
+        self.elapsed_minutes = max(0, min(MAX_ELAPSED_HOURS * 60, hours * 60 + minutes))
 
     def handle_setup_wheel(self, pos: tuple, direction: int) -> bool:
-        """Mouse wheel over the hours or minutes box changes it; over the open menu, moves the highlight."""
+        """Mouse wheel over a setup box changes it; over the open menu, moves the highlight."""
+        self.commit_typing()
         if self.person_dropdown_open and self.person_menu_rect.collidepoint(pos):
             self._move_highlight(-direction)
             return True
-        for field, rect in (("hours", self.hours_rect), ("minutes", self.minutes_rect)):
+        for field, rect in self.setup_boxes.items():
             if rect.collidepoint(pos):
-                self.step_elapsed(field, 1 if direction > 0 else -1)
+                self.step(field, 1 if direction > 0 else -1)
                 return True
         return False
 
     def handle_setup_key(self, event) -> bool:
-        """Arrow keys, Enter and Esc work the open person type menu. Returns True if used."""
+        """
+        Typing into a setup box (digits, Backspace, Tab, Enter, Esc, arrows), or working
+        the open person type menu (arrows, Enter, Esc). Returns True if used.
+        """
+        if self.editing_field is not None:
+            return self._typing_key(event)
         if not self.person_dropdown_open:
             return False
         if event.key in (pygame.K_UP, pygame.K_DOWN):
@@ -235,6 +308,30 @@ class Sidebar:
             self.person_dropdown_open = False
         elif event.key == pygame.K_ESCAPE:
             self.person_dropdown_open = False
+        else:
+            return False
+        return True
+
+    def _typing_key(self, event) -> bool:
+        field = self.editing_field
+        digits = 3 if field in ("width", "height") else 2
+        if event.unicode and event.unicode.isdigit():
+            text = (self.edit_text or "") + event.unicode
+            self.edit_text = text[-digits:]            # keeps the last few digits typed
+        elif event.key == pygame.K_BACKSPACE:
+            self.edit_text = (self.edit_text or "")[:-1]
+        elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            self.commit_typing()
+        elif event.key == pygame.K_TAB:                # on to the next box
+            self.commit_typing()
+            order = list(self.setup_boxes)
+            self.editing_field = order[(order.index(field) + 1) % len(order)]
+        elif event.key == pygame.K_ESCAPE:             # back to how it was
+            self.editing_field, self.edit_text = None, None
+        elif event.key in (pygame.K_UP, pygame.K_DOWN):
+            self.commit_typing()
+            self.step(field, 1 if event.key == pygame.K_UP else -1)
+            self.editing_field = field
         else:
             return False
         return True
@@ -330,8 +427,11 @@ class Sidebar:
 
     def draw(self, surface: pygame.Surface, status, fps: float, paused: bool,
              show_hidden: bool, views: dict, mouse_pos: tuple, waiting_for_lkp: bool,person: str = None, elapsed_hours=None,
-             mission_summary: dict = None, setup_person_type: str = None, elapsed_minutes: int = None):
+             mission_summary: dict = None, setup_person_type: str = None, elapsed_minutes: int = None,
+             setup_map_size: tuple = None):
         self._mouse = mouse_pos
+        if setup_map_size is not None:
+            self.map_size = tuple(setup_map_size)
         if setup_person_type is not None:
             self.selected_person_type = setup_person_type
         if elapsed_minutes is not None:
@@ -340,7 +440,7 @@ class Sidebar:
         self._action(surface, self.pause_rect, "Resume" if paused else "Pause",
                      "play" if paused else "pause", mouse_pos, primary=True)
         self._action(surface, self.reset_rect, "Reset", "reset", mouse_pos)
-        self._action(surface, self.debug_rect, "Hide Unknown" if show_hidden else "Show Unknown",
+        self._action(surface, self.debug_rect, "Hide hidden" if show_hidden else "Show hidden",
                      "eye" if show_hidden else "eye_off", mouse_pos)
 
 
@@ -401,15 +501,11 @@ class Sidebar:
         inner = self.rect.width - 2 * pad
         if waiting_for_lkp:
             # Wrapped to the panel's width, so nothing runs onto the map.
-            title = self._wrap("Set the last known position", self.headline_font, inner)
-            for i, line in enumerate(title):
+            for i, line in enumerate(self.setup_title):
                 surface.blit(self.text(line, self.headline_font, BLUE),
                              (pad, self.headline_y + i * self.headline_line_h))
-            top = self.headline_y + len(title) * self.headline_line_h + px(10)
-            hint = self._wrap("Click the map where the person was last seen to start searching.",
-                              self.body_font, inner, max_lines=4)
-            for i, line in enumerate(hint):
-                surface.blit(self.text(line, self.body_font, SECONDARY), (pad, top + i * px(22)))
+            for i, line in enumerate(self.setup_hint):
+                surface.blit(self.text(line, self.body_font, SECONDARY), (pad, self.setup_hint_y + i * px(20)))
             self._draw_setup(surface)
             return
 
@@ -499,28 +595,45 @@ class Sidebar:
         pygame.draw.rect(surface, BLUE if is_open else (SECONDARY if hover else DIVIDER), field,
                          width=max(1, px(2) if is_open else px(1)), border_radius=radius)
         surface.blit(self.text("Person type", self.small_font, BLUE if is_open else SECONDARY),
-                     (field.left + px(10), field.top + px(4)))
+                     (field.left + px(10), field.top + px(3)))
         surface.blit(self.text(PERSON_LABELS.get(self.selected_person_type, "Person"), self.body_font, TEXT),
-                     (field.left + px(10), field.top + px(19)))
+                     (field.left + px(10), field.top + px(17)))
         self._chevron(surface, (field.right - px(16), field.centery), up=is_open,
                       color=BLUE if is_open else SECONDARY)
 
-        # Time since last seen: an hours box and a minutes box, each with up / down arrows.
+        # Time since last seen (hours, minutes) and map size (width, height): boxes with up / down arrows.
         surface.blit(self.text("Time elapsed since last seen", self.small_font, SECONDARY),
                      (pad, self.time_caption_y))
-        for name, label, rect, value in (
-                ("hours", "Hours", self.hours_rect, str(self.elapsed_hours_part)),
-                ("minutes", "Minutes", self.minutes_rect, f"{self.elapsed_minutes_part:02d}")):
-            box_hover = rect.collidepoint(mouse) and not is_open
+        surface.blit(self.text("Map size (tiles)", self.small_font, SECONDARY), (pad, self.size_caption_y))
+        w, h = self.map_size
+        values = {"hours": str(self.elapsed_hours_part), "minutes": f"{self.elapsed_minutes_part:02d}",
+                  "width": str(w), "height": str(h)}
+        labels = {"hours": "Hours", "minutes": "Minutes", "width": "Width", "height": "Height"}
+        for name, rect in self.setup_boxes.items():
+            typing = self.editing_field == name
+            box_hover = rect.collidepoint(mouse) and not is_open and not typing
             pygame.draw.rect(surface, HOVER if box_hover else SURFACE, rect, border_radius=radius)
-            pygame.draw.rect(surface, SECONDARY if box_hover else DIVIDER, rect,
-                             width=max(1, px(1)), border_radius=radius)
-            surface.blit(self.text(label, self.small_font, SECONDARY), (rect.left + px(10), rect.top + px(4)))
-            surface.blit(self.text(value, self.body_font, TEXT), (rect.left + px(10), rect.top + px(19)))
+            pygame.draw.rect(surface, BLUE if typing else (SECONDARY if box_hover else DIVIDER), rect,
+                             width=max(1, px(2) if typing else px(1)), border_radius=radius)
+            surface.blit(self.text(labels[name], self.small_font, BLUE if typing else SECONDARY),
+                         (rect.left + px(10), rect.top + px(3)))
+            value_pos = (rect.left + px(10), rect.top + px(17))
+            if typing and self.edit_text is None:      # just clicked: the value is selected, typing replaces it
+                shown = self.text(values[name], self.body_font, TEXT)
+                pygame.draw.rect(surface, BLUE_TONAL, shown.get_rect(topleft=value_pos).inflate(px(4), 0))
+                surface.blit(shown, value_pos)
+            elif typing:                               # typed digits with a blinking cursor after them
+                shown = self.text(self.edit_text, self.body_font, TEXT)
+                surface.blit(shown, value_pos)
+                if int(pygame.time.get_ticks() / 500) % 2 == 0:
+                    x = value_pos[0] + shown.get_width() + px(1)
+                    pygame.draw.line(surface, BLUE, (x, value_pos[1]), (x, value_pos[1] + shown.get_height() - px(2)),
+                                     max(1, px(1)))
+            else:
+                surface.blit(self.text(values[name], self.body_font, TEXT), value_pos)
             for direction in (+1, -1):
-                arrow = self.time_steppers[(name, direction)]
-                at_limit = ((direction < 0 and self.elapsed_minutes == 0) or
-                            (direction > 0 and self.elapsed_minutes >= MAX_ELAPSED_HOURS * 60))
+                arrow = self.steppers[(name, direction)]
+                at_limit = self.at_limit(name, direction)
                 arrow_hover = arrow.collidepoint(mouse) and not is_open and not at_limit
                 if arrow_hover:
                     pygame.draw.rect(surface, BLUE_TONAL_HOVER, arrow, border_radius=px(4))

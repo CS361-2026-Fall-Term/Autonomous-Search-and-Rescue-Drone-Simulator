@@ -25,12 +25,17 @@ import pygame
 
 from config import (SCREEN_HEIGHT, SIDEBAR_WIDTH, FPS, WINDOW_TITLE,
                     MAP_WIDTH, MAP_HEIGHT, MAX_FRAME_DT)
-from renderer import Renderer, IMAGE_DIR
+from renderer import Renderer, IMAGE_DIR, WHEEL_ZOOM_STEP, BUTTON_ZOOM_STEP
 from resources import resource_path
 from sidebar import MIN_HEIGHT
 from simulation import Simulation
 
 # Number keys that switch map layers on and off (see Renderer.views).
+DRAG_THRESHOLD = 6      # pixels the mouse must move with the button down before a click becomes a drag
+MAP_SIZE_SETTLE = 0.5   # seconds after the last map-size change before the new map is made
+ZOOM_IN_KEYS = (pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS)
+ZOOM_OUT_KEYS = (pygame.K_MINUS, pygame.K_KP_MINUS)
+
 VIEW_KEYS = {
     pygame.K_1: "elevation",
     pygame.K_2: "contours",
@@ -85,6 +90,11 @@ class Game:
         self.renderer = Renderer(self.screen, MAP_WIDTH, MAP_HEIGHT, SIDEBAR_WIDTH,
                                  ui_scale=self.ui_scale, background_bake=True)
         self.sim = Simulation(MAP_WIDTH, MAP_HEIGHT, seed=seed)
+        self.sim.requested_size = (MAP_WIDTH, MAP_HEIGHT)   # map size picked on the setup screen
+        self._size_changed_at = None
+        self._press = None        # where the left button went down on the map (a click or a drag)
+        self._panning = False
+        self._last_drag = None
         self.frame_times = []   # seconds per frame, for the FPS report on exit (PBI-10)
 
     def start_size(self) -> tuple:
@@ -121,6 +131,17 @@ class Game:
         for event in pygame.event.get():
             if self.handle_window_event(event):
                 continue
+            result = self.handle_map_mouse(event)
+            if result == "handled":
+                continue
+            if isinstance(result, tuple):         # a left click on the map: send the drone there
+                tile = self.renderer.screen_to_tile(result[1])
+                if tile is not None:
+                    t0 = time.perf_counter()
+                    self.sim.push_target([tile])
+                    print(f"[perf] click {tile}: path planned in "
+                          f"{(time.perf_counter() - t0) * 1000:.1f} ms")
+                continue
             if event.type == pygame.QUIT:
                 self.running = False
             elif event.type == pygame.KEYDOWN:
@@ -135,6 +156,8 @@ class Game:
                     self.renderer.toggle_view(VIEW_KEYS[event.key])
                 elif event.key == pygame.K_p:
                     self.sim.clear_targets()
+                elif event.key in ZOOM_IN_KEYS or event.key in ZOOM_OUT_KEYS:
+                    self.zoom_key(event.key)
                     
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 if event.button == 1:
@@ -150,13 +173,6 @@ class Game:
                         self.get_lkp()
                     elif self.renderer.view_at(event.pos):
                         self.renderer.toggle_view(self.renderer.view_at(event.pos))
-                    else:
-                        tile = self.renderer.screen_to_tile(event.pos)
-                        if tile is not None:
-                            t0 = time.perf_counter()
-                            self.sim.push_target([tile])
-                            print(f"[perf] click {tile}: path planned in "
-                                  f"{(time.perf_counter() - t0) * 1000:.1f} ms")
                 elif event.button == 3:
                     tile = self.renderer.screen_to_tile(event.pos)
                     if tile is not None:
@@ -182,12 +198,88 @@ class Game:
                     self.select_end = None
 
 
+    def handle_map_mouse(self, event):
+        """
+        Zooming and moving the map, Google Maps style: the wheel or the +/- buttons zoom,
+        dragging with the left button moves the map. Returns "handled", ("click", pos) for
+        a left click on the map that wasn't a drag (the caller decides what it does),
+        or None if the event wasn't for the map.
+        """
+        r = self.renderer
+        if event.type == pygame.MOUSEWHEEL:
+            pos = pygame.mouse.get_pos()
+            if r.map_area.collidepoint(pos) and event.y:
+                r.zoom_by(WHEEL_ZOOM_STEP ** event.y, pos)
+                return "handled"
+            return None
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            button = r.zoom_button_at(event.pos)
+            if button is not None:
+                r.zoom_by(BUTTON_ZOOM_STEP ** button)
+                return "handled"
+            if r.view_rect.collidepoint(event.pos):
+                self._press, self._panning, self._last_drag = event.pos, False, event.pos
+                return "handled"
+            return None
+        if event.type == pygame.MOUSEMOTION and self._press is not None:
+            if not self._panning:
+                moved = abs(event.pos[0] - self._press[0]) + abs(event.pos[1] - self._press[1])
+                self._panning = moved > DRAG_THRESHOLD
+            if self._panning:
+                r.pan_by(event.pos[0] - self._last_drag[0], event.pos[1] - self._last_drag[1])
+                self._last_drag = event.pos
+            return "handled"
+        if event.type == pygame.MOUSEBUTTONUP and event.button == 1 and self._press is not None:
+            press, dragged = self._press, self._panning
+            self._press, self._panning = None, False
+            return "handled" if dragged else ("click", press)
+        return None
+
+    def zoom_key(self, key):
+        """+ / - keys zoom toward the middle of the view."""
+        self.renderer.zoom_by(BUTTON_ZOOM_STEP if key in ZOOM_IN_KEYS else 1 / BUTTON_ZOOM_STEP)
+
+    def apply_map_size(self, force: bool = False):
+        """
+        Make a new map once the size chosen on the setup screen has stayed the same for
+        MAP_SIZE_SETTLE seconds (so clicking through sizes doesn't make a map for each one).
+        """
+        if self._size_changed_at is None:
+            return
+        if not force and time.perf_counter() - self._size_changed_at < MAP_SIZE_SETTLE:
+            return
+        self._size_changed_at = None
+        width, height = self.sim.requested_size
+        if (width, height) == (self.sim.terrain.width, self.sim.terrain.height):
+            return
+        self.show_message(f"Making a {width} × {height} map…")
+        person_type, elapsed = self.sim.person_type, self.sim.elapsed_minutes
+        self.sim = Simulation(width, height)
+        self.sim.requested_size = (width, height)
+        self.sim.person_type, self.sim.elapsed_minutes = person_type, elapsed
+        self.sim.setup_elapsed_hours = elapsed / 60.0
+        self.renderer.probability_map = None
+        self.renderer.p_max = None
+        self.renderer.set_map_size(width, height)
+
+    def show_message(self, text: str):
+        """Put a short note over the map and show it now (before something slow, like making a map)."""
+        r = self.renderer
+        label = r.loading_font.render(text, True, (60, 64, 67))
+        box = label.get_rect(center=r.map_area.center).inflate(round(32 * self.ui_scale), round(20 * self.ui_scale))
+        pygame.draw.rect(self.screen, (255, 255, 255), box, border_radius=round(8 * self.ui_scale))
+        self.screen.blit(label, label.get_rect(center=box.center))
+        pygame.display.flip()
+
     def _sync_setup(self):
         """Copy the setup screen's choices (person type, time since last seen) to the simulation."""
         panel = self.renderer.panel
         self.sim.person_type = panel.selected_person_type
         self.sim.elapsed_minutes = panel.elapsed_minutes
         self.sim.setup_elapsed_hours = panel.elapsed_minutes / 60.0
+        if tuple(panel.map_size) != tuple(self.sim.requested_size):
+            self.sim.requested_size = tuple(panel.map_size)
+            self._size_changed_at = time.perf_counter()
 
     def get_lkp(self):
         still_checking = True
@@ -205,28 +297,36 @@ class Game:
                 if event.type == pygame.MOUSEWHEEL:
                     if self.renderer.panel.handle_setup_wheel(pygame.mouse.get_pos(), event.y):
                         self._sync_setup()
+                    else:
+                        self.handle_map_mouse(event)
                     continue
-                if event.type == pygame.MOUSEBUTTONDOWN:
-                    if event.button == 1:
-                        if self.renderer.panel.handle_setup_click(event.pos):
-                            self._sync_setup()
-                            continue
-                        tile = self.renderer.screen_to_tile(event.pos)
-                        if tile is not None:
-                            self.sim.post_lkp_setup(
-                                tile,
-                                person_type=self.renderer.panel.selected_person_type,
-                                elapsed_minutes=self.renderer.panel.elapsed_minutes)
-                            self.renderer.probability_map = self.sim.probability_map
-                            self.renderer.p_max = max([max(row) for row in self.sim.probability_map])
-                            # self.sim.push_target([tile])
-                            still_checking = False
+                if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                    if self.renderer.panel.handle_setup_click(event.pos):
+                        self._sync_setup()
+                        continue
+                result = self.handle_map_mouse(event)
+                if isinstance(result, tuple):         # a click on the map (not a drag): the last known position
+                    if self._size_changed_at is not None:
+                        self.apply_map_size(force=True)   # the new size isn't made yet: make it, then click again
+                        continue
+                    tile = self.renderer.screen_to_tile(result[1])
+                    if tile is not None:
+                        self.sim.post_lkp_setup(
+                            tile,
+                            person_type=self.renderer.panel.selected_person_type,
+                            elapsed_minutes=self.renderer.panel.elapsed_minutes)
+                        self.renderer.probability_map = self.sim.probability_map
+                        self.renderer.p_max = max([max(row) for row in self.sim.probability_map])
+                        still_checking = False
                 elif event.type == pygame.KEYDOWN:
                     if self.renderer.panel.handle_setup_key(event):   # arrows / Enter / Esc in the open menu
                         self._sync_setup()
+                    elif event.key in ZOOM_IN_KEYS or event.key in ZOOM_OUT_KEYS:
+                        self.zoom_key(event.key)
                     elif event.key == pygame.K_ESCAPE:
                         self.running = False
                         return
+            self.apply_map_size()
             pygame.display.flip()
             
         
