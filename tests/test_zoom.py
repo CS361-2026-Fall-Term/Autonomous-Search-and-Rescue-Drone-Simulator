@@ -161,6 +161,16 @@ def test_choosing_a_map_size_makes_a_map_of_that_size(game):
     assert (game.renderer.map_width, game.renderer.map_height) == (60, 45)
 
 
+def test_choosing_a_landscape_makes_a_new_map_with_it(game):
+    panel = game.renderer.panel
+    panel.landscape = {"cover": "FOREST", "fields": False, "trails": False}
+    game._sync_setup()
+    game.apply_map_size(force=True)
+    terrain = game.sim.terrain
+    assert terrain.cover == "FOREST" and not terrain.fields and not terrain.trails_on
+    assert terrain.trails == []
+
+
 @pytest.mark.parametrize("size", [(20, 20), (100, 100)])
 def test_smallest_and_largest_maps_run_a_mission(size):
     from simulation import Simulation

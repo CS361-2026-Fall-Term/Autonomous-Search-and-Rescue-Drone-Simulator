@@ -439,6 +439,34 @@ def test_setup_controls_stay_inside_the_status_area():
             assert rect.bottom <= panel.divider_ys[1]
 
 
+def test_landscape_controls_pick_cover_and_toggle_fields_and_trails():
+    from sidebar import Sidebar, MIN_HEIGHT
+    panel = make_panel()
+    assert panel.landscape == {"cover": "MIXED", "fields": True, "trails": True}
+    assert panel.handle_setup_click(panel.cover_rects["PLAINS"].center)
+    assert panel.handle_setup_click(panel.landscape_switch_rects["fields"].center)
+    assert panel.landscape == {"cover": "PLAINS", "fields": False, "trails": True}
+    panel.handle_setup_click(panel.landscape_switch_rects["fields"].center)
+    assert panel.landscape["fields"]
+    for p in (panel, Sidebar(250, MIN_HEIGHT), Sidebar(350, 1000, 1.25)):   # fits where the layers go
+        for rect in (p.cover_rect, *p.landscape_switch_rects.values()):
+            assert p.landscape_area.contains(rect) and p.rect.contains(rect)
+
+
+def test_landscape_section_replaces_the_layers_only_before_the_mission():
+    import numpy as np
+    import pygame
+    panel = make_panel()
+    surface = pygame.Surface((250, 800))
+    args = dict(status=None, fps=60, paused=False, show_hidden=False, views={}, mouse_pos=(0, 0))
+    panel.draw(surface, waiting_for_lkp=True, **args)
+    setup = pygame.surfarray.array3d(surface)[:, panel.landscape_area.top:panel.landscape_area.bottom].copy()
+    surface.fill((0, 0, 0))
+    panel.draw(surface, waiting_for_lkp=False, **{**args, "status": ["Searching", "", "", "", "", "", ""]})
+    mission = pygame.surfarray.array3d(surface)[:, panel.landscape_area.top:panel.landscape_area.bottom]
+    assert setup.max() > 0 and not np.array_equal(setup, mission)
+
+
 def test_map_size_boxes_step_by_five_between_20_and_100():
     panel = make_panel()
     assert panel.map_size == (50, 40)
@@ -514,7 +542,7 @@ def test_hiker_probability_map_leans_to_high_ground():
     def high_share(sim):
         pm, el = sim.probability_map, sim.terrain.elevation
         return sum(pm[y][x] for y in range(40) for x in range(50)
-                   if (el[y][x] - LOW) / (HIGH - LOW) >= 0.55)
+                   if (el[y][x] - LOW) / (HIGH - LOW) >= 0.4)   # hills and lower slopes (about 220 m up)
     for seed in range(4):
         maps = {}
         for kind in ("HIKER", "TOURIST"):

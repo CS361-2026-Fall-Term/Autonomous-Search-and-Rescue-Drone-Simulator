@@ -3,7 +3,8 @@ import pytest
 import config
 import world
 from simulation import Simulation
-from target_identifier import EMPTY, TREE, MOUNTAIN, MOUNTAIN_TOP, WATER, SAND, get_fov_cells
+from target_identifier import (EMPTY, TREE, MOUNTAIN, MOUNTAIN_TOP, WATER, SAND, FIELD, TRAIL,
+                               get_fov_cells, BLOCKING_TILES)
 from world import TerrainMap
 
 
@@ -120,13 +121,14 @@ def test_regenerate_starts_a_new_mission():
     sim.post_lkp_setup((3, 3))
     assert sim.mission is not old_mission
     assert sim.mission.operator_target is None   # old destination dropped
-    assert sim.terrain.terrain[0][0] == EMPTY
+    x, y = sim.start
+    assert sim.terrain.terrain[y][x] not in BLOCKING_TILES   # the drone can launch where it is
     from target_identifier import is_person
     assert any(is_person(t) for t in sim.mission.objects.values())
 
 def test_randomize_only_uses_terrain_codes():
     terrain = TerrainMap(20, 16, seed=1)
-    allowed = {EMPTY, TREE, MOUNTAIN, MOUNTAIN_TOP, WATER, SAND}
+    allowed = {EMPTY, TREE, MOUNTAIN, MOUNTAIN_TOP, WATER, SAND, FIELD, TRAIL}
     assert all(code in allowed for row in terrain.terrain for code in row)
     assert len(terrain.contours) == 16 and len(terrain.contours[0]) == 20
 
@@ -769,6 +771,7 @@ def test_summary_is_titled_and_names_the_person_type():
     sim = make_sim(objects={(0, 3): "HIKER"})  # in view at the start: found at once
     assert sim.mission_summary["person_type"] == "Hiker"
 
+
 def test_summary_gives_where_the_person_was_found():
     sim = make_sim(objects={(0, 3): "HIKER"})
     assert sim.mission_summary["found_at"] == (0, 3)
@@ -790,3 +793,53 @@ def test_undiscovered_objects_are_hidden_at_start():
     assert renderer.show_hidden_objects is False
     renderer.close()
     pygame.quit()
+
+
+
+# --- Clicking somewhere the drone can't go ---
+
+def peak_sim():
+    """7 x 7 open map with a 2 x 2 block of peaks at (4-5, 2-3)."""
+    terrain = [[EMPTY] * 7 for _ in range(7)]
+    for x, y in [(4, 2), (5, 2), (4, 3), (5, 3)]:
+        terrain[y][x] = MOUNTAIN_TOP
+    return make_sim(terrain)
+
+
+def test_clicking_a_peak_reroutes_to_the_nearest_tile_with_a_notice():
+    sim = peak_sim()
+    sim.push_target([(5, 3)])
+    assert sim.current_target == (5, 4)                     # right beside the clicked peak, on the drone's side
+    assert sim.drone.moving
+    text, _ = sim.current_notice()
+    assert "can't fly over" in text and "(5, 4)" in text
+    run_for(sim, 4.0)
+    assert sim.drone.pos == (5, 4)
+
+
+def test_clicking_a_peak_again_and_again_doesnt_stop_the_drone():
+    sim = peak_sim()
+    sim.push_target([(5, 3)])
+    run_for(sim, 0.5)
+    route = sim.drone.route
+    for _ in range(10):                                     # rapid clicks on the same peak
+        sim.push_target([(5, 3)])
+        run_for(sim, 1 / 64)
+        assert sim.drone.moving and sim.drone.route is route   # same flight, no replanning
+    assert sim.current_notice() is not None                 # the notice is refreshed each click
+
+
+def test_ground_walled_in_by_peaks_also_reroutes():
+    terrain = [[EMPTY] * 7 for _ in range(7)]
+    for x in range(7):
+        terrain[4][x] = MOUNTAIN_TOP                        # wall across the map
+    sim = make_sim(terrain)
+    sim.push_target([(3, 6)])                               # open ground behind the wall
+    assert sim.current_target == (3, 3)
+    assert "can't reach that area" in sim.current_notice()[0]
+
+
+def test_clicking_open_ground_shows_no_notice():
+    sim = peak_sim()
+    sim.push_target([(2, 5)])
+    assert sim.current_target == (2, 5) and sim.current_notice() is None

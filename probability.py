@@ -10,7 +10,7 @@ Both grids are indexed [y][x], like the rest of the project.
 import math
 import heapq
 import config
-from target_identifier import (MOUNTAIN_TOP, MOUNTAIN, EMPTY, TREE, WATER, SAND, MOUNTAIN_TILES,
+from target_identifier import (MOUNTAIN_TOP, MOUNTAIN, EMPTY, TREE, WATER, SAND, FIELD, TRAIL, MOUNTAIN_TILES,
                                get_cell, get_grid_size, person_weight)
 
 # How each factor changes a tile's weight. 1.0 would mean no change.
@@ -21,8 +21,10 @@ DISTANCE_SCALE = 10
 TREE_BONUS = 0.3
 # TREE_BONUS = 0.5          # a tile surrounded by trees is weighted this much higher
 DISTANCE_WEIGHT = 0.1     # how much travel distance counts against a tile when ranking
-TILE_OBSCURITY_WEIGHT = {MOUNTAIN_TOP: 1.25, MOUNTAIN:1.25, TREE:1.5, EMPTY:1, WATER: 1.15, SAND:0.95}
-TILE_TRAVERSAL_WEIGHT = {MOUNTAIN_TOP: 5,MOUNTAIN:2.0, TREE:1.5, EMPTY:1, WATER: 2.5, SAND:1}
+TILE_OBSCURITY_WEIGHT = {MOUNTAIN_TOP: 1.25, MOUNTAIN:1.25, TREE:1.5, EMPTY:1, WATER: 1.15, SAND:0.95,
+                         FIELD: 0.95, TRAIL: 1.1}
+TILE_TRAVERSAL_WEIGHT = {MOUNTAIN_TOP: 5,MOUNTAIN:2.0, TREE:1.5, EMPTY:1, WATER: 2.5, SAND:1,
+                         FIELD: 1.1, TRAIL: 0.6}   # trails are the easiest way to get anywhere
 
 # How hard each kind of person finds each terrain to cross, where it differs from
 # TILE_TRAVERSAL_WEIGHT. Climbers get up mountains easily, swimmers cross water easily.

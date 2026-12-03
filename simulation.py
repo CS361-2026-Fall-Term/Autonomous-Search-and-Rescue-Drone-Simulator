@@ -8,6 +8,7 @@ input and dt each frame, then draws its state with renderer.py.
 
 import math
 import random
+import time
 
 from astar import astar
 from battery import Battery, routes_home
@@ -19,7 +20,7 @@ from motion import lerp_point, HEADING_ANGLES, ease_angle, look_ahead_angle
 from probability import build_probability_map, person_spawn_map, normalize
 from rover import Rover, SUCCESS, STUCK
 from target_identifier import (place_objects, BLOCKING_TILES, is_person, heading_toward,
-                               PERSON_TYPE_WEIGHTS, DEFAULT_OBJECT_COUNTS)
+                               PERSON_TYPE_WEIGHTS, object_counts)
 from world import TerrainMap, MIN_START_AREA_SHARE
 
 # How a mission ended (Simulation.outcome). None while the mission is still running.
@@ -58,6 +59,7 @@ def box_tiles(corner_a: tuple, corner_b: tuple, start_near: tuple = None) -> lis
 
 
 START_CLEAR_RADIUS = 5   # tiles around the launch point kept free of objects, so nothing is found at once
+NOTICE_SECONDS = 3.0     # how long a message to the operator stays on screen
 
 class Drone:
     def __init__(self, pos: tuple):
@@ -82,7 +84,7 @@ class Simulation:
     def __init__(self, width: int = MAP_WIDTH, height: int = MAP_HEIGHT,
                  start: tuple = (0, 0), speed: float = DRONE_SPEED,
                  seed=None, log=print, acceleration: float = DRONE_ACCELERATION,
-                 battery_capacity: float = BATTERY_CAPACITY):
+                 battery_capacity: float = BATTERY_CAPACITY, landscape: dict = None):
         """
         Args:
             width, height: Map size in tiles.
@@ -93,9 +95,12 @@ class Simulation:
             battery_capacity: Seconds the drone can hover on a full charge.
             seed: Optional seed so the same map and objects can be reproduced.
             log: Function used for event messages (print by default).
+            landscape: Optional setup-screen choices for the map, e.g.
+                {"cover": "PLAINS", "fields": False, "trails": True} (see world.TerrainMap).
         """
         self.rng = random.Random(seed)
-        self.terrain = TerrainMap(width, height, seed=self.rng.randrange(2**32))
+        self.landscape = dict(landscape or {})
+        self.terrain = TerrainMap(width, height, seed=self.rng.randrange(2**32), **self.landscape)
         self.start = start
         self.terrain.open_start(start)   # now, so the map doesn't change (and redraw) after the LKP click
         self.drone = Drone(start)
@@ -124,6 +129,9 @@ class Simulation:
         self.look_at = None          # mountain tile to turn and look at once the drone arrives beside it
         self.mission_summary = None  # frozen snapshot shown by the sidebar after mission end
         self.traveled_path = []      # every tile the drone entered during the mission
+        self.notice = None           # short message for the operator, shown over the map
+        self.notice_until = 0.0      # time.monotonic() when the notice goes away
+        self._reachable = None       # (map key, tiles the drone can fly to): see _reachable_tiles
     # --- Mission setup ---
 
     def new_mission(self, objects: dict = None):
@@ -152,7 +160,7 @@ class Simulation:
         self.traveled_path = [self.drone.pos]
         self.home_routes = routes_home(
             self.grid, self.start, math.sqrt(2) if EQUAL_SPEED_ALL_DIRECTIONS else 1.0,
-            altitude=self.terrain.clearance_altitude)
+            altitude=self.terrain.flight_altitude)
         terrain = self.terrain
         # Only where the drone can fly to, or the person could never be found. The drone can
         # fly over ordinary mountain tiles, so only the peaks (and anything cut off by them) are left out.
@@ -162,7 +170,8 @@ class Simulation:
             # and the operator (and so the drone) knows it, like a real lost-person profile.
             kind = self.person_type if self.person_type in PERSON_TYPE_WEIGHTS else self.rng.choice(sorted(PERSON_TYPE_WEIGHTS))
             spawn = person_spawn_map(terrain.terrain, terrain.elevation, self.lkp, kind, self.setup_elapsed_hours)
-            counts = {kind: 1, **{t: n for t, n in DEFAULT_OBJECT_COUNTS.items() if not is_person(t)}}
+            counts = {kind: 1, **{t: n for t, n in object_counts(terrain.width, terrain.height).items()
+                                  if not is_person(t)}}
             cut_off = [(x, y) for y in range(terrain.height) for x in range(terrain.width)
                        if (x, y) not in visible]
             near_start = [(x, y) for y in range(terrain.height) for x in range(terrain.width)
@@ -337,6 +346,10 @@ class Simulation:
         tiles = [t for t in tiles if t is not None]
         if not tiles or self.mission is None or not self._accepting_orders():
             return
+        if len(tiles) == 1:                  # one clicked tile: a peak becomes the nearest tile it can reach
+            tiles = [self._reachable_destination(tiles[0])]
+            if tiles[0] is None:
+                return
         if tiles == [self.current_target]:   # clicked the tile it's already flying to: nothing new
             return
         interrupted = ([self.current_target]
@@ -348,6 +361,44 @@ class Simulation:
         self.current_target = tiles[0]
         self.send_drone(self.current_target)
 
+    def _reachable_tiles(self) -> set:
+        """Tiles the drone can fly to from where it is (worked out again only when the map changes)."""
+        key = (self.terrain.version, id(self.terrain.terrain))
+        if self._reachable is None or self._reachable[0] != key or self.drone.pos not in self._reachable[1]:
+            self._reachable = (key, self.terrain.reachable_from(self.drone.pos))
+        return self._reachable[1]
+
+    def _reachable_destination(self, tile: tuple):
+        """
+        tile if the drone can fly there. If not (a peak too high to fly over, or ground walled
+        in by peaks), the nearest tile it can reach instead, and a notice for the operator.
+        None if tile is off the map.
+        """
+        if not self.terrain.in_bounds(tile):
+            return None
+        reachable = self._reachable_tiles()
+        if tile in reachable:
+            return tile
+        here = self.drone.pos
+        nearest = min(reachable, key=lambda t: ((t[0] - tile[0]) ** 2 + (t[1] - tile[1]) ** 2,
+                                                (t[0] - here[0]) ** 2 + (t[1] - here[1]) ** 2))
+        if self.terrain.terrain[tile[1]][tile[0]] in BLOCKING_TILES:
+            reason = "Drone can't fly over that peak (too high)."
+        else:
+            reason = "Drone can't reach that area (walled in by peaks)."
+        self.show_notice(f"{reason} Rerouting to the nearest spot {nearest}.")
+        self.log(f"{tile} can't be reached. Rerouting to the nearest reachable tile {nearest}.")
+        return nearest
+
+    def show_notice(self, text: str):
+        """Put a short message for the operator over the map for NOTICE_SECONDS."""
+        self.notice = text
+        self.notice_until = time.monotonic() + NOTICE_SECONDS
+
+    def current_notice(self):
+        """(text, seconds left) of the message to show now, or None."""
+        left = self.notice_until - time.monotonic()
+        return (self.notice, left) if self.notice and left > 0 else None
 
     def send_drone(self, tile: tuple):
         """Operator picked a destination tile."""
@@ -535,20 +586,21 @@ class Simulation:
 
     def _update_altitude(self, dt):
         """
-        Fly CRUISE_HEIGHT above the highest ground nearby (so the drone climbs
-        before ridges, not into them), easing to each new height over about
-        ALTITUDE_SMOOTHING seconds. Never closer than MIN_CLEARANCE to the ground.
-        dt=None jumps straight to the right height.
+        Fly CRUISE_HEIGHT above the highest ground or treetops nearby (so the drone
+        climbs before ridges and tall stands, not into them), but never above
+        DRONE_MAX_ALTITUDE (taller mountains are flown around, see world.flight_altitude).
+        Eases to each new height over about ALTITUDE_SMOOTHING seconds, and never gets
+        closer than MIN_CLEARANCE to the ground or trees below. dt=None jumps straight there.
         """
         drone = self.drone
         pos = self.drone_draw_pos()
         drone.ground = self.terrain.ground_altitude(pos)
-        target = self.terrain.clearance_altitude(pos) + CRUISE_HEIGHT
+        target = self.terrain.flight_altitude(pos)
         if dt is None:
             drone.altitude = target
         else:
             drone.altitude += (target - drone.altitude) * (1 - math.exp(-dt / ALTITUDE_SMOOTHING))
-        drone.altitude = max(drone.altitude, drone.ground + MIN_CLEARANCE)
+        drone.altitude = max(drone.altitude, self.terrain.obstacle_altitude(pos) + MIN_CLEARANCE)
 
     def _turn(self, dt: float):
         """

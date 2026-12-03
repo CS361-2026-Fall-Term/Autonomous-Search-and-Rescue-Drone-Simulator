@@ -90,9 +90,10 @@ def gradient_color(value: float, sharpness: float = 1.5) -> tuple:
     return (255, int(255 * (1 - f)), 0)   # yellow to red
 
 
-def paint_map(codes, elevation, moisture, tile: int, seed: int) -> tuple:
+def paint_map(codes, elevation, moisture, tile: int, seed: int, tree_height=None, trails=None) -> tuple:
     """The slow part of drawing a map (numpy only, safe to run on another thread)."""
-    rgb = satellite.bake(codes, elevation, moisture, tile, tile, seed=seed)
+    rgb = satellite.bake(codes, elevation, moisture, tile, tile, seed=seed,
+                         tree_height=tree_height, trails=trails)
     contours = satellite.contour_layer(codes, elevation, tile, tile)
     return rgb, contours
 
@@ -394,6 +395,7 @@ class Renderer:
             pygame.draw.rect(self.screen, HOVER_COLOR, self.tile_rect(self.hovered), 1)
         self.screen.set_clip(None)
         self._draw_zoom_control()
+        self._draw_notice(sim)
 
         self.panel.draw(self.screen, None if lkp else sim.status(), self.fps, sim.paused,
                         self.show_hidden_objects, self.views, self.mouse_pos, waiting_for_lkp=lkp,
@@ -402,7 +404,8 @@ class Renderer:
                         elapsed_hours=None if lkp else sim.hours_since_seen,
                         setup_person_type=sim.person_type if lkp else None,
                         elapsed_minutes=sim.elapsed_minutes if lkp else None,
-                        setup_map_size=getattr(sim, "requested_size", None) if lkp else None)
+                        setup_map_size=getattr(sim, "requested_size", None) if lkp else None,
+                        setup_landscape=getattr(sim, "requested_landscape", None) if lkp else None)
 
     # --- Map picture (cached) ---
 
@@ -495,11 +498,15 @@ class Renderer:
         """
         if self._painter is None:
             result = paint_map(terrain.terrain, terrain.elevation, terrain.moisture,
-                               self.detail_tile, terrain.texture_seed)
+                               self.detail_tile, terrain.texture_seed,
+                               getattr(terrain, "tree_height", None) or None, getattr(terrain, "trails", None))
         else:
             if self._pending is None or self._pending[0] != key:
+                tree_height = getattr(terrain, "tree_height", None)
                 snapshot = (np.array(terrain.terrain), np.array(terrain.elevation),
-                            np.array(terrain.moisture), self.detail_tile, terrain.texture_seed)
+                            np.array(terrain.moisture), self.detail_tile, terrain.texture_seed,
+                            np.array(tree_height) if tree_height else None,
+                            [list(path) for path in getattr(terrain, "trails", None) or []])
                 self._pending = (key, self._painter.submit(paint_map, *snapshot))
             if not self._pending[1].done():
                 return False
@@ -559,6 +566,22 @@ class Renderer:
             pygame.draw.rect(ring, (0, 0, 0, alpha), ring.get_rect(), border_radius=i)
             backdrop.blit(ring, rect.topleft)
         backdrop.set_clip(None)
+        
+    def _draw_notice(self, sim):
+        """A short message for the operator in a dark rounded box near the bottom of the map (fades out)."""
+        notice = sim.current_notice() if hasattr(sim, "current_notice") else None
+        if notice is None:
+            return
+        text, left = notice
+        u = self.ui_scale
+        label = self.loading_font.render(text, True, WHITE)
+        box = label.get_rect().inflate(round(32 * u), round(20 * u))
+        box.midbottom = (self.map_area.centerx, self.map_area.bottom - round(24 * u))
+        card = pygame.Surface(box.size, pygame.SRCALPHA)
+        pygame.draw.rect(card, (50, 52, 55, 235), card.get_rect(), border_radius=round(8 * u))
+        card.blit(label, label.get_rect(center=card.get_rect().center))
+        card.set_alpha(round(255 * min(1.0, left / 0.4)))   # fades over the last 0.4 s
+        self.screen.blit(card, box)
 
     def _draw_zoom_control(self):
         """+ and - buttons stacked in one rounded white box, like Google Maps."""

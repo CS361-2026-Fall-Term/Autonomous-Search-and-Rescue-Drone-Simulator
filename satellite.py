@@ -14,7 +14,7 @@ import numpy as np
 
 import config
 from target_identifier import (WATER, SAND, TREE, MOUNTAIN, MOUNTAIN_TOP,
-                               BIG_MOUNTAIN, BIG_MOUNTAIN_PART)
+                               BIG_MOUNTAIN, BIG_MOUNTAIN_PART, FIELD, TRAIL)
 from world import WATER_LEVEL
 
 # Sizes below are in pixels at this tile size; other tile sizes scale them,
@@ -22,19 +22,29 @@ from world import WATER_LEVEL
 REFERENCE_TILE_PX = 15
 
 # Land cover layers, in this order. Any tile code not listed counts as grass.
-WATER_C, SAND_C, GRASS_C, FOREST_C, ROCK_C, SNOW_C = range(6)
+# A trail tile takes the cover around it (forest floor in a forest, grass in the open),
+# and the path itself is drawn on top (see trail_layer).
+WATER_C, SAND_C, GRASS_C, FOREST_C, ROCK_C, SNOW_C, FIELD_C = range(7)
+LAYERS = 7
 TILE_COVER = {WATER: WATER_C, SAND: SAND_C, TREE: FOREST_C, MOUNTAIN: ROCK_C,
-              BIG_MOUNTAIN: ROCK_C, BIG_MOUNTAIN_PART: ROCK_C, MOUNTAIN_TOP: SNOW_C}
+              BIG_MOUNTAIN: ROCK_C, BIG_MOUNTAIN_PART: ROCK_C, MOUNTAIN_TOP: SNOW_C,
+              FIELD: FIELD_C}
 
 # Colors (RGB, 0-1), muted like real aerial photos.
 DEEP_WATER = (0.05, 0.12, 0.17)
 SHALLOW_WATER = (0.15, 0.30, 0.31)
 DRY_SAND = (0.74, 0.67, 0.53)
 WET_SAND = (0.50, 0.46, 0.37)
-DRY_GRASS = (0.52, 0.51, 0.33)
-LUSH_GRASS = (0.27, 0.37, 0.17)
-GRASS_TAN = (0.58, 0.52, 0.38)        # dry, sunburnt patches in meadows
-ALPINE_GRASS = (0.47, 0.46, 0.36)
+DRY_GRASS = (0.40, 0.52, 0.22)        # green
+LUSH_GRASS = (0.16, 0.36, 0.12)       # deep green
+GRASS_TAN = (0.50, 0.52, 0.30)        # drier, yellower patches in meadows
+ALPINE_GRASS = (0.40, 0.44, 0.30)
+DRY_FIELD = (0.66, 0.56, 0.40)        # beige: dry, bare earth
+FIELD_BROWN = (0.47, 0.34, 0.22)      # brown earth
+MUD = (0.30, 0.21, 0.14)              # deep brown: wet mud
+TRAIL_DIRT = (0.70, 0.58, 0.41)       # beige, packed earth worn by walkers
+TRAIL_EDGE = (0.48, 0.37, 0.25)       # browner along the sides
+BRIDGE = (0.42, 0.30, 0.19)           # where a trail crosses water: wooden footbridge
 FOREST_FLOOR = (0.12, 0.15, 0.09)     # seen in gaps between tree crowns
 DRY_CANOPY = (0.22, 0.29, 0.15)
 WET_CANOPY = (0.11, 0.20, 0.11)
@@ -54,6 +64,7 @@ CROWN_SPACING = 3.2     # pixels between neighboring tree crowns
 CROWN_SIZE = (0.55, 0.95)   # crown radius range, as a share of CROWN_SPACING
 CROWN_RELIEF = 1.4      # how strongly each crown is lit on one side and shaded on the other
 FOREST_DENSITY = 0.92   # chance of a crown in each cell deep inside a forest
+TALL_CROWNS = 0.6       # the tallest trees' crowns are this much wider than the shortest (0: all alike)
 MEADOW_TREES = 0.05     # chance of a lone tree in each cell on the wettest meadows
 TREE_SHADOW = 0.55      # ground brightness in a tree's shadow
 
@@ -63,6 +74,14 @@ GRAIN = 0.05            # fine detail on land
 RIDGE_STRENGTH = 0.25   # erosion gullies on rock: darker in the gullies
 ROCK_RELIEF = 6.0       # erosion gullies on rock: lit on one side, shaded on the other
 SNOW_LINE = 0.85        # share of the elevation range above which snow patches start on rock
+PEAK_SNOW = (0.56, 0.68)    # peaks too high for the drone: bare rock low down, all snow by the top
+ROCK_SHADES = (0.42, 0.30)  # rock goes from LOW_ROCK at this share of the range, to HIGH_ROCK this much higher
+ALPINE = (0.38, 0.47)       # grass turns alpine between these shares of the range
+
+# Fields and trails
+FIELD_TEXTURE = 0.12    # extra rough grain on bare earth
+TRAIL_WIDTH = 0.16      # share of a tile (never under 1.5 pixels)
+TRAIL_CLEARING = 2.2    # trees are cleared this many path widths around a trail
 
 # Light and shade
 HEIGHT_BLUR = 0.6       # tiles: smooths the tile heights so slopes and contours are round
@@ -167,16 +186,67 @@ def smoothstep(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
     return t * t * (3 - 2 * t)
 
 
+def tile_cover(codes: np.ndarray) -> np.ndarray:
+    """Land cover layer of each tile. A trail through a forest stays forest (the path is drawn on top)."""
+    codes = np.asarray(codes)
+    cover = np.vectorize(lambda c: TILE_COVER.get(int(c), GRASS_C))(codes) if codes.size else codes.copy()
+    trail = codes == TRAIL
+    if trail.any():
+        padded = np.pad(codes == TREE, 1)
+        rows, cols = codes.shape
+        trees_around = sum(padded[1 + dy:1 + dy + rows, 1 + dx:1 + dx + cols]
+                           for dy in (-1, 0, 1) for dx in (-1, 0, 1))
+        cover = np.where(trail & (trees_around >= 3), FOREST_C, cover)
+    return cover
+
+
+def trail_layer(trails, shape: tuple, tile_w: float, tile_h: float, rng) -> tuple:
+    """
+    Hiking trails as narrow, winding dirt paths. trails: lists of (x, y) tiles in walking order.
+    Returns (path coverage 0-1, how far across the path each pixel is: 0 middle, 1 edge).
+    """
+    across = np.full(shape, 9.0, dtype=np.float32)
+    half = max(0.75, TRAIL_WIDTH * tile_w / 2)
+    # Each tile's path point is a little off its center, the same for every trail through it,
+    # so trails that share tiles share one path.
+    rows, cols = round(shape[0] / tile_h), round(shape[1] / tile_w)
+    nudge = rng.uniform(-0.18, 0.18, (max(rows, 1), max(cols, 1), 2))
+    for path in trails or []:
+        if len(path) < 2:
+            continue
+        points = np.array([((x + 0.5 + nudge[min(y, rows - 1), min(x, cols - 1), 0]) * tile_w,
+                            (y + 0.5 + nudge[min(y, rows - 1), min(x, cols - 1), 1]) * tile_h)
+                           for x, y in path], dtype=np.float64)
+        for _ in range(3):                         # round off the corners (Chaikin's method)
+            q = 0.75 * points[:-1] + 0.25 * points[1:]
+            r = 0.25 * points[:-1] + 0.75 * points[1:]
+            points = np.vstack([points[:1], np.column_stack([q, r]).reshape(-1, 2), points[-1:]])
+        for (ax, ay), (bx, by) in zip(points[:-1], points[1:]):
+            pad = half + 2
+            c0, c1 = int(max(0, min(ax, bx) - pad)), int(min(shape[1], max(ax, bx) + pad + 1))
+            r0, r1 = int(max(0, min(ay, by) - pad)), int(min(shape[0], max(ay, by) + pad + 1))
+            if c0 >= c1 or r0 >= r1:
+                continue
+            py = np.arange(r0, r1)[:, None] + 0.5
+            px = np.arange(c0, c1)[None, :] + 0.5
+            dx, dy = bx - ax, by - ay
+            t = np.clip(((px - ax) * dx + (py - ay) * dy) / max(dx * dx + dy * dy, 1e-9), 0, 1)
+            dist = np.hypot(px - (ax + t * dx), py - (ay + t * dy))
+            np.minimum(across[r0:r1, c0:c1], dist / half, out=across[r0:r1, c0:c1])
+    coverage = np.clip((1 - across) * half + 0.5, 0, 1)   # 1 inside, a one-pixel soft edge
+    return coverage, np.clip(across, 0, 1)
+
+
 def cover_weights(codes: np.ndarray, row_coords: np.ndarray, col_coords: np.ndarray,
                   tile_px: float, rng) -> np.ndarray:
     """
-    How much each land cover shows at each pixel, as [6, rows, cols] summing to 1.
+    How much each land cover shows at each pixel, as [LAYERS, rows, cols] summing to 1.
     Each tile is 100% its own cover at its center and blends into its neighbors
     toward its edges, along borders bent by noise.
     """
-    cover = np.vectorize(lambda c: TILE_COVER.get(c, GRASS_C))(codes)
+    cover = tile_cover(codes)
     weights = np.stack([upsample((cover == layer).astype(np.float32), row_coords, col_coords)
-                        for layer in range(6)])
+                        for layer in range(LAYERS)])
 
     # Bend the borders: each pixel takes its weights from a nearby, noise-shifted pixel.
     shape = weights.shape[1:]
@@ -254,11 +324,12 @@ def contour_layer(codes, elevation, tile_w: int, tile_h: int) -> np.ndarray:
     return (alpha * 255).astype(np.uint8)
 
 
-def crown_heights(density: np.ndarray, rng, px_scale: float = 1.0) -> np.ndarray:
+def crown_heights(density: np.ndarray, rng, px_scale: float = 1.0, size=None) -> np.ndarray:
     """
     Round tree crowns as a height field (0 = ground, up to 1 at a crown's top).
     The map is split into small cells; each cell may hold one crown at a random
     spot with a random size, with a chance set by `density` (0-1) there.
+    size: optional per-pixel 0-1 tree height; taller trees get wider crowns.
     """
     rows, cols = density.shape
     s = CROWN_SPACING * px_scale
@@ -266,7 +337,10 @@ def crown_heights(density: np.ndarray, rng, px_scale: float = 1.0) -> np.ndarray
     spot_y = (np.arange(cell_rows)[:, None] + rng.random((cell_rows, cell_cols))) * s
     spot_x = (np.arange(cell_cols)[None, :] + rng.random((cell_rows, cell_cols))) * s
     radius = rng.uniform(*CROWN_SIZE, (cell_rows, cell_cols)) * s
-    at_spot = density[np.clip(spot_y.astype(int), 0, rows - 1), np.clip(spot_x.astype(int), 0, cols - 1)]
+    spot = (np.clip(spot_y.astype(int), 0, rows - 1), np.clip(spot_x.astype(int), 0, cols - 1))
+    at_spot = density[spot]
+    if size is not None:
+        radius = radius * (1 + TALL_CROWNS * (size[spot] - 0.5))
     present = rng.random((cell_rows, cell_cols)) < at_spot
     # Per cell: spot y, spot x, and 1 / radius^2 (huge where there is no crown, so it adds nothing).
     crowns = np.stack([spot_y, spot_x, np.where(present, 1 / radius ** 2, 1e9)]).astype(np.float32)
@@ -286,7 +360,7 @@ def crown_heights(density: np.ndarray, rng, px_scale: float = 1.0) -> np.ndarray
 
 
 def trees(forest: np.ndarray, meadow: np.ndarray, moisture: np.ndarray,
-          patches: np.ndarray, rng, px_scale: float = 1.0) -> tuple:
+          patches: np.ndarray, rng, px_scale: float = 1.0, stature=None, clearing=None) -> tuple:
     """
     Individual tree crowns. Returns (coverage 0-1 per pixel, crown colors, shadow 0-1 per pixel).
     Crowns are dense inside forests, thin out at their edges, and stand alone
@@ -294,12 +368,14 @@ def trees(forest: np.ndarray, meadow: np.ndarray, moisture: np.ndarray,
     shaded on the other, and casts a short shadow to the south-east.
     """
     density = FOREST_DENSITY * smoothstep(0.05, 0.6, forest) + MEADOW_TREES * meadow * moisture
-    height = crown_heights(density, rng, px_scale)
+    if clearing is not None:
+        density = density * (1 - clearing)          # no trees on a trail
+    height = crown_heights(density, rng, px_scale, stature)
     coverage = smoothstep(0.0, 0.25, height)
 
     dy, dx = np.gradient(height * CROWN_RELIEF * px_scale)
     shade = np.clip(lit_from_north_west(dx, dy), 0.55, 1.35)
-    color = mix(DRY_CANOPY, WET_CANOPY, moisture)
+    color = mix(DRY_CANOPY, WET_CANOPY, moisture if stature is None else 0.6 * moisture + 0.5 * stature)
     color = color + (np.asarray(LIGHT_CANOPY, dtype=np.float32) - color) * np.clip(patches, 0, 1)[..., None] * 0.6
     color = color * shade[..., None]
 
@@ -309,7 +385,8 @@ def trees(forest: np.ndarray, meadow: np.ndarray, moisture: np.ndarray,
     return coverage, color, shadow
 
 
-def bake(codes, elevation, moisture, tile_w: int, tile_h: int, seed: int = 0) -> np.ndarray:
+def bake(codes, elevation, moisture, tile_w: int, tile_h: int, seed: int = 0,
+         tree_height=None, trails=None) -> np.ndarray:
     """
     Paint the whole map as a satellite image (without contour lines; see contour_layer).
 
@@ -317,6 +394,8 @@ def bake(codes, elevation, moisture, tile_w: int, tile_h: int, seed: int = 0) ->
         codes, elevation, moisture: Rows of tile values, indexed [y][x].
         tile_w, tile_h: Size of one tile in pixels.
         seed: Seed for the texture noise, so a map always looks the same.
+        tree_height: Optional rows of tree heights in metres (taller trees, wider crowns).
+        trails: Optional hiking trails, each a list of (x, y) tiles, drawn as dirt paths.
 
     Returns:
         RGB image as a uint8 array [rows, cols, 3], tile_h * height by tile_w * width pixels.
@@ -346,16 +425,23 @@ def bake(codes, elevation, moisture, tile_w: int, tile_h: int, seed: int = 0) ->
     sand = mix(DRY_SAND, WET_SAND, np.maximum(m * 0.6, near_water * 1.5))
     grass = mix(DRY_GRASS, LUSH_GRASS, m + 0.25 * patches + 0.15 * hue)
     grass = grass + (np.asarray(GRASS_TAN, dtype=np.float32) - grass) * np.clip(-patches * 1.5, 0, 0.6)[..., None]
-    grass = grass + (np.asarray(ALPINE_GRASS, dtype=np.float32) - grass) * smoothstep(0.45, 0.7, e)[..., None]
-    rock = mix(LOW_ROCK, HIGH_ROCK, (e - 0.6) / 0.4) * (1 - RIDGE_STRENGTH / 2 + RIDGE_STRENGTH * ridges)[..., None]
+    grass = grass + (np.asarray(ALPINE_GRASS, dtype=np.float32) - grass) * smoothstep(*ALPINE, e)[..., None]
+    rock = mix(LOW_ROCK, HIGH_ROCK, (e - ROCK_SHADES[0]) / ROCK_SHADES[1]) * (1 - RIDGE_STRENGTH / 2 + RIDGE_STRENGTH * ridges)[..., None]
     snow_patches = smoothstep(0, 0.12, e - SNOW_LINE + 0.05 * detail - 0.06 * ridges)
     rock = rock + (np.asarray(SNOW, dtype=np.float32) - rock) * snow_patches[..., None]
     floor = np.broadcast_to(np.asarray(FOREST_FLOOR, dtype=np.float32), shape + (3,))
-    # Snowfields: rock shows through along the ridges and gullies.
-    snow = mix(HIGH_ROCK, SNOW, smoothstep(0.15, 0.55, detail * 0.5 + 0.9 - 0.6 * (1 - ridges)))
+    # Peaks: bare high rock lower down, snowfields higher up with rock along the ridges and gullies.
+    snowfield = mix(HIGH_ROCK, SNOW, smoothstep(0.15, 0.55, detail * 0.5 + 0.9 - 0.6 * (1 - ridges)))
+    snow_cover = smoothstep(*PEAK_SNOW, e + 0.03 * detail - 0.04 * (1 - ridges))
+    snow = mix(HIGH_ROCK, (0, 0, 0), 0.05 * (1 - ridges)) * (1 - snow_cover[..., None]) + snowfield * snow_cover[..., None]
+    # Fields: natural bare earth, beige where dry, brown, and deep brown mud where wet.
+    soil = np.clip(m * 1.2 + 0.35 * patches + 0.2 * hue - 0.25, 0, 1)
+    field = mix(DRY_FIELD, FIELD_BROWN, smoothstep(0.0, 0.55, soil))
+    field = field + (np.asarray(MUD, dtype=np.float32) - field) * smoothstep(0.55, 1.0, soil)[..., None]
+    field = field * (1 + FIELD_TEXTURE * detail)[..., None]          # clods and puddles
 
     image = np.zeros(shape + (3,), dtype=np.float32)
-    for layer, color in enumerate((water, sand, grass, floor, rock, snow)):
+    for layer, color in enumerate((water, sand, grass, floor, rock, snow, field)):
         if weights[layer].any():   # e.g. no peaks on this map: no snow
             image += weights[layer][..., None] * color
 
@@ -369,14 +455,32 @@ def bake(codes, elevation, moisture, tile_w: int, tile_h: int, seed: int = 0) ->
     snow_light = np.minimum(rock_light, 1.05)   # snow is already bright: shade it, don't blow it out
     image *= (1 + weights[ROCK_C] * (rock_light - 1) + weights[SNOW_C] * (snow_light - 1))[..., None]
 
-    # Tree crowns and their shadows.
-    coverage, canopy, shadow = trees(weights[FOREST_C], weights[GRASS_C], m, patches, rng, k)
+    # Hiking trails: a narrow dirt path, a wooden footbridge where one crosses water.
+    path, across = trail_layer(trails, shape, tile_w, tile_h, rng)
+    if path.any():
+        dirt = mix(TRAIL_DIRT, TRAIL_EDGE, smoothstep(0.35, 1.0, across) + 0.3 * detail)
+        dirt = dirt + (np.asarray(BRIDGE, dtype=np.float32) - dirt) * smoothstep(0.4, 0.7, weights[WATER_C])[..., None]
+        image = image * (1 - path[..., None]) + dirt * path[..., None]
+        clearing = box_blur(path, max(1, int(TRAIL_CLEARING * TRAIL_WIDTH * tile_w / 2)))
+        clearing = np.clip(clearing * 3, 0, 1)
+    else:
+        clearing = None
+
+    # Tree crowns and their shadows (taller trees have wider crowns).
+    stature = None
+    if tree_height is not None:
+        low_t, high_t = config.TREE_HEIGHT
+        stature = upsample(np.clip((np.asarray(tree_height, dtype=np.float32) - low_t) / (high_t - low_t), 0, 1),
+                           row_coords, col_coords)
+    coverage, canopy, shadow = trees(weights[FOREST_C], weights[GRASS_C], m, patches, rng, k,
+                                     stature, clearing)
     image *= (1 - (1 - TREE_SHADOW) * shadow * (1 - coverage))[..., None]
     image = image * (1 - coverage[..., None]) + canopy * coverage[..., None]
 
-    # Sunlight and shade. Water is drawn flat, the way a lake looks from above.
+    # Sunlight and shade. Water is drawn flat, the way a lake looks from above. Rivers and
+    # mountain lakes above lake level keep their own height (a river runs downhill).
     water_surface = low + WATER_LEVEL * (high - low)
-    flat_water = height * land + water_surface * weights[WATER_C]
+    flat_water = height * land + np.maximum(water_surface, height) * weights[WATER_C]
     light = hillshade(flat_water, k) * occlusion(flat_water, OCCLUSION_SPREAD * tile_w)
     light = np.where(weights[SNOW_C] > 0, np.minimum(light, 1 + (light - 1) * 0.4), light)   # no glowing snow
     image *= light[..., None]
