@@ -18,14 +18,17 @@ BIG_MOUNTAIN = 3        # top-left tile of a 2x2 mountain
 BIG_MOUNTAIN_PART = 4   # other three tiles of a 2x2 mountain
 WATER = 5
 SAND = 6
-MOUNTAIN_TOP = 7
+MOUNTAIN_TOP = 7        # ground too high for the drone to fly over
+FIELD = 8               # bare earth: a field or meadow gone to mud
+TRAIL = 9               # hiking trail
 
 # Every kind of mountain tile (used for terrain weights and priors).
 MOUNTAIN_TILES = {MOUNTAIN, MOUNTAIN_TOP, BIG_MOUNTAIN, BIG_MOUNTAIN_PART}
 
-# Only the very tips of mountains are off-limits: the drone can't fly there, nobody is
-# ever placed there, and they block the drone's view. Ordinary mountain tiles can be
-# flown over, searched, and a person (most likely a climber or hiker) can be on them.
+# Only the very tips of mountains are off-limits: the ground there is higher than the drone
+# can fly (config.DRONE_MAX_ALTITUDE), so it goes around; nobody is ever placed there, and
+# they block the drone's view. Ordinary mountain tiles can be flown over, searched, and a
+# person (most likely a climber or hiker) can be on them.
 BLOCKING_TILES = {MOUNTAIN_TOP}
 
 # Visibility rules
@@ -41,6 +44,8 @@ TERRAIN_PRIORS = {
     WATER: 0.5,      # people are less likely to be in the water
     TREE: 1.2,       # people often get lost in the forest
     MOUNTAIN: 0.4,   # hard to reach
+    FIELD: 0.9,      # open, easy to cross
+    TRAIL: 1.3,      # most people stay on or near a trail
 }
 
 DRONE_TREE_MULTIPLIERS = {
@@ -64,23 +69,44 @@ DIRECTIONS = {
 # (y grows downward on the map, so +90 degrees points south).
 COMPASS = ["E", "SE", "S", "SW", "W", "NW", "N", "NE"]
 
-DEFAULT_OBJECT_COUNTS = {"PERSON": 1, "ANIMAL": 3, "ROCK": 3}
+DEFAULT_OBJECT_COUNTS = {"PERSON": 1, "ANIMAL": 8, "ROCK": 8}   # on a 50 x 40 map (see object_counts)
+OBJECT_COUNT_AREA = 2000   # tiles the default counts are for
+
+# Where foxes and rocks tend to be. Bigger number = likelier; terrain not listed uses "other".
+OBJECT_TERRAIN = {
+    "ANIMAL": {TREE: 2.0, FIELD: 1.5, WATER: 0.0, "other": 1.0},    # foxes: woods and meadows, never in a lake
+    "ROCK":   {MOUNTAIN: 3.0, SAND: 1.5, "other": 1.0},              # boulders: most common on the slopes
+}
+
+
+def object_counts(width: int, height: int) -> dict:
+    """
+    How many of each object to place on a map this size: DEFAULT_OBJECT_COUNTS on a 50 x 40
+    map, more on bigger maps and fewer on smaller ones (always one person, at least 3 of the rest).
+    """
+    scale = math.sqrt(width * height / OBJECT_COUNT_AREA)
+    return {kind: n if is_person(kind) else max(3, round(n * scale))
+            for kind, n in DEFAULT_OBJECT_COUNTS.items()}
 
 # Kinds of missing person. "PERSON" in counts is replaced by one of these at random.
 # Bigger number = this kind of person is more likely to be on that terrain.
 # Everyone can be on a mountain; climbers and hikers are much likelier to be.
 PERSON_TYPE_WEIGHTS = {
     # MOUNTAIN_TOP is 0 for everyone: the very tip of a mountain is a no-person zone.
-    "CLIMBER": {EMPTY: 0.4, TREE: 0.5, SAND: 0.2, WATER: 0.05, MOUNTAIN: 4.0, MOUNTAIN_TOP: 0.0},
-    "HIKER":   {EMPTY: 0.8, TREE: 1.3, SAND: 0.3, WATER: 0.1, MOUNTAIN: 2.0, MOUNTAIN_TOP: 0.0},
-    "SWIMMER": {EMPTY: 0.4, TREE: 0.2, SAND: 1.5, WATER: 3.0, MOUNTAIN: 0.05, MOUNTAIN_TOP: 0.0},
-    "TOURIST": {EMPTY: 1.0, TREE: 1.2, SAND: 0.8, WATER: 0.5, MOUNTAIN: 0.2, MOUNTAIN_TOP: 0.0},
+    "CLIMBER": {EMPTY: 0.4, TREE: 0.5, SAND: 0.2, WATER: 0.05, MOUNTAIN: 4.0, MOUNTAIN_TOP: 0.0,
+                FIELD: 0.3, TRAIL: 0.8},
+    "HIKER":   {EMPTY: 0.8, TREE: 1.3, SAND: 0.3, WATER: 0.1, MOUNTAIN: 2.0, MOUNTAIN_TOP: 0.0,
+                FIELD: 0.5, TRAIL: 3.0},
+    "SWIMMER": {EMPTY: 0.4, TREE: 0.2, SAND: 1.5, WATER: 3.0, MOUNTAIN: 0.05, MOUNTAIN_TOP: 0.0,
+                FIELD: 0.3, TRAIL: 0.4},
+    "TOURIST": {EMPTY: 1.0, TREE: 1.2, SAND: 0.8, WATER: 0.5, MOUNTAIN: 0.2, MOUNTAIN_TOP: 0.0,
+                FIELD: 0.9, TRAIL: 2.0},
 }
 
 # Height each kind of person prefers: (favorite height, spread), both as a share of the
 # elevation range (0 = lowest ground, 1 = highest peak). A wider spread cares less about height.
 PERSON_ELEVATION = {
-    "CLIMBER": (0.85, 0.20),   # up on the mountains (they start at 0.7, peaks at 0.95)
+    "CLIMBER": (0.85, 0.20),   # as high up the mountains as they can get
     "HIKER":   (0.70, 0.18),   # high ground: hills and the lower slopes of mountains
     "SWIMMER": (0.15, 0.20),
     "TOURIST": (0.35, 0.30),
@@ -124,6 +150,16 @@ def person_weight(grid, pos: tuple, person_type: str, height: float = None) -> f
     if height is not None:
         weight *= elevation_weight(height, person_type)
     return weight
+
+
+def object_weight(tile: int, obj_type: str) -> float:
+    """How likely an object (not a person) is to be on this terrain (see OBJECT_TERRAIN)."""
+    table = OBJECT_TERRAIN.get(obj_type)
+    if table is None:
+        return 1.0
+    if tile in MOUNTAIN_TILES and tile not in table:
+        tile = MOUNTAIN
+    return table.get(tile, table["other"])
 
 
 def get_cell(grid, pos: tuple) -> int:
@@ -509,6 +545,10 @@ def place_objects(grid, counts: dict = None, exclude=(), seed=None, probability=
     free_cells = [c for c in free_cells if c not in objects]
     if len(others) > len(free_cells):
         raise ValueError("Not enough free tiles to place all objects")
-    for cell, obj_type in zip(rng.sample(free_cells, len(others)), others):
-        objects[cell] = obj_type
+    for obj_type in others:
+        cells = [c for c in free_cells if c not in objects]
+        weights = [object_weight(get_cell(grid, c), obj_type) for c in cells]
+        if sum(weights) <= 0:
+            weights = None   # nowhere it fits: any free tile
+        objects[rng.choices(cells, weights=weights, k=1)[0]] = obj_type
     return objects

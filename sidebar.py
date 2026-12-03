@@ -35,6 +35,10 @@ WINDOW_BG = (38, 40, 43)       # around the map when it doesn't fill the window
 SHADOW_PX = 8                  # soft shadow the panel casts over the map
 MIN_HEIGHT = 728               # points: the panel's controls need this much height
 
+# Landscape choices on the setup screen (shown where the map layers go once the mission starts).
+COVER_OPTIONS = [("FOREST", "Forest"), ("MIXED", "Mixed"), ("PLAINS", "Plains")]
+LANDSCAPE_SWITCHES = [("fields", "Mud fields"), ("trails", "Hiking trails")]
+
 LAYERS = [                     # (view name, key, label), in key order
     ("elevation", "1", "Elevation colors"),
     ("contours", "2", "Contour lines"),
@@ -162,6 +166,19 @@ class Sidebar:
 
         self.map_size = (config.MAP_WIDTH, config.MAP_HEIGHT)   # tiles, chosen before the mission
 
+        # Landscape: how much forest, and whether there are mud fields and hiking trails.
+        # Drawn over the map layers section on the setup screen (the layers do nothing before the mission).
+        self.landscape = {"cover": "MIXED", "fields": True, "trails": True}
+        self.cover_caption_y = px(486)
+        segment_w = inner // len(COVER_OPTIONS)
+        self.cover_rects = {key: pygame.Rect(pad + i * segment_w, px(504), segment_w, px(32))
+                            for i, (key, _) in enumerate(COVER_OPTIONS)}
+        self.cover_rect = pygame.Rect(pad, px(504), segment_w * len(COVER_OPTIONS), px(32))
+        self.landscape_switch_rects = {key: pygame.Rect(0, px(544) + i * row_h, width, row_h)
+                                       for i, (key, _) in enumerate(LANDSCAPE_SWITCHES)}
+        self.landscape_area = pygame.Rect(0, self.layers_title_y - px(6), width,
+                                          layers_bottom + px(6) - (self.layers_title_y - px(6)))
+
         # Stacked under the title and hint: person type, time since last seen, map size.
         self.setup_title = self._wrap("Set the last known position", self.headline_font, inner)
         self.setup_hint = self._wrap(SETUP_HINT, self.body_font, inner, max_lines=3)
@@ -247,6 +264,14 @@ class Sidebar:
                 if rect.collidepoint(pos):         # ...and a click on an option picks it
                     self.selected_person_type = kind
             return True                            # so a stray click doesn't start the mission
+        for key, rect in self.cover_rects.items():
+            if rect.collidepoint(pos):
+                self.landscape["cover"] = key
+                return True
+        for key, rect in self.landscape_switch_rects.items():
+            if rect.collidepoint(pos):
+                self.landscape[key] = not self.landscape[key]
+                return True
         if self.person_selector_rect.collidepoint(pos):
             self.person_dropdown_open = True
             self.highlighted_person = self.selected_person_type
@@ -428,10 +453,12 @@ class Sidebar:
     def draw(self, surface: pygame.Surface, status, fps: float, paused: bool,
              show_hidden: bool, views: dict, mouse_pos: tuple, waiting_for_lkp: bool,person: str = None, elapsed_hours=None,
              mission_summary: dict = None, setup_person_type: str = None, elapsed_minutes: int = None,
-             setup_map_size: tuple = None):
+             setup_map_size: tuple = None, setup_landscape: dict = None):
         self._mouse = mouse_pos
         if setup_map_size is not None:
             self.map_size = tuple(setup_map_size)
+        if setup_landscape is not None:
+            self.landscape = dict(setup_landscape)
         if setup_person_type is not None:
             self.selected_person_type = setup_person_type
         if elapsed_minutes is not None:
@@ -440,7 +467,7 @@ class Sidebar:
         self._action(surface, self.pause_rect, "Resume" if paused else "Pause",
                      "play" if paused else "pause", mouse_pos, primary=True)
         self._action(surface, self.reset_rect, "Reset", "reset", mouse_pos)
-        self._action(surface, self.debug_rect, "Hide hidden" if show_hidden else "Show hidden",
+        self._action(surface, self.debug_rect, "Hide Unknown" if show_hidden else "Show Unknown",
                      "eye" if show_hidden else "eye_off", mouse_pos)
 
 
@@ -449,13 +476,15 @@ class Sidebar:
         else:
             self._draw_status(surface, status, waiting_for_lkp,person, elapsed_hours)
 
-        
-        for name, rect in self.layer_rects.items():
-            if rect.collidepoint(mouse_pos):
-                hover = pygame.Surface(rect.size, pygame.SRCALPHA)
-                hover.fill((*SECONDARY, 22))
-                surface.blit(hover, rect)
-            self._switch(surface, (rect.right - self.pad - self.px(17), rect.centery), views.get(name, False))
+        if waiting_for_lkp and mission_summary is None:
+            self._draw_landscape(surface)
+        else:
+            for name, rect in self.layer_rects.items():
+                if rect.collidepoint(mouse_pos):
+                    hover = pygame.Surface(rect.size, pygame.SRCALPHA)
+                    hover.fill((*SECONDARY, 22))
+                    surface.blit(hover, rect)
+                self._switch(surface, (rect.right - self.pad - self.px(17), rect.centery), views.get(name, False))
 
         fps_text = self.text(f"{fps:.0f} FPS", self.small_font, SECONDARY)
         surface.blit(fps_text, fps_text.get_rect(bottomright=self.fps_pos))
@@ -660,6 +689,44 @@ class Sidebar:
                 if selected:
                     self._check(surface, (rect.right - px(18), rect.centery), BLUE)
             pygame.draw.rect(surface, DIVIDER, menu, width=max(1, px(1)), border_radius=radius)
+
+    def _draw_landscape(self, surface):
+        """Setup screen: land cover (Forest / Mixed / Plains) and switches for mud fields and trails."""
+        px, pad, mouse = self.px, self.pad, self._mouse
+        pygame.draw.rect(surface, SURFACE, self.landscape_area)   # covers the map layers list
+        surface.blit(self.text("Landscape", self.section_font, TEXT), (pad, self.layers_title_y))
+        surface.blit(self.text("Land cover", self.small_font, SECONDARY), (pad, self.cover_caption_y))
+
+        # Segmented buttons: the chosen one is filled blue-tonal with a check, like a Material chip row.
+        radius = px(6)
+        pygame.draw.rect(surface, SURFACE, self.cover_rect, border_radius=radius)
+        for i, (key, label) in enumerate(COVER_OPTIONS):
+            rect = self.cover_rects[key]
+            chosen = self.landscape["cover"] == key
+            hover = rect.collidepoint(mouse)
+            corners = {"border_top_left_radius": radius if i == 0 else 0,
+                       "border_bottom_left_radius": radius if i == 0 else 0,
+                       "border_top_right_radius": radius if i == len(COVER_OPTIONS) - 1 else 0,
+                       "border_bottom_right_radius": radius if i == len(COVER_OPTIONS) - 1 else 0}
+            if chosen or hover:
+                fill = (BLUE_TONAL_HOVER if hover else BLUE_TONAL) if chosen else HOVER
+                pygame.draw.rect(surface, fill, rect, **corners)
+            font = self.section_font if chosen else self.body_font
+            text = self.text(label, font, BLUE if chosen else TEXT)
+            surface.blit(text, text.get_rect(center=rect.center))
+            if i:
+                pygame.draw.line(surface, DIVIDER, (rect.left, rect.top), (rect.left, rect.bottom - 1))
+        pygame.draw.rect(surface, DIVIDER, self.cover_rect, width=max(1, px(1)), border_radius=radius)
+
+        for key, label in LANDSCAPE_SWITCHES:
+            rect = self.landscape_switch_rects[key]
+            if rect.collidepoint(mouse):
+                hover = pygame.Surface(rect.size, pygame.SRCALPHA)
+                hover.fill((*SECONDARY, 22))
+                surface.blit(hover, rect)
+            text = self.text(label, self.body_font, TEXT)
+            surface.blit(text, text.get_rect(midleft=(pad, rect.centery)))
+            self._switch(surface, (rect.right - pad - px(17), rect.centery), self.landscape[key])
 
     def _chevron(self, surface, center, up: bool, color, size: float = 1.0):
         """A small ^ or v."""

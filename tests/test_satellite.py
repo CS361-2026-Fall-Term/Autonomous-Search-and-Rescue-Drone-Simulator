@@ -181,3 +181,34 @@ def test_panel_scales_with_screen_dpi_and_fits_small_windows():
     assert not small.show_shortcuts                           # hidden rather than overlapping
     assert all(small.rect.contains(r) for r in panel_controls(small))
     assert Sidebar(280, 800, 1.0).show_shortcuts
+
+# --- Fields, grass and trails ---
+
+def test_fields_are_earth_colored_and_grass_is_green():
+    from target_identifier import FIELD
+    codes = [[EMPTY] * 3 + [FIELD] * 3 for _ in range(3)]
+    image = bake_tiles(codes)
+    grass, field = tile_color(image, 1, 1), tile_color(image, 4, 1)
+    assert grass[1] > grass[0] and grass[1] > grass[2]          # green
+    assert field[0] > field[1] > field[2]                       # brown / beige: red over green over blue
+
+
+def test_a_trail_shows_as_a_light_path_through_a_forest():
+    from target_identifier import TRAIL
+    codes = [[TREE] * 7 for _ in range(7)]
+    for x in range(7):
+        codes[3][x] = TRAIL
+    plain = bake_tiles([[TREE] * 7 for _ in range(7)])
+    path = satellite.bake(codes, [[20] * 7 for _ in range(7)], [[0.5] * 7 for _ in range(7)],
+                          TILE, TILE, seed=0, trails=[[(x, 3) for x in range(7)]])
+    row = slice(3 * TILE + TILE // 2 - 1, 3 * TILE + TILE // 2 + 2)
+    assert path[row].mean() > plain[row].mean() + 15            # beige dirt instead of dark canopy
+    assert satellite.tile_cover(np.array(codes))[3, 3] == satellite.FOREST_C   # woods either side
+
+
+def test_taller_trees_have_wider_crowns():
+    rng = lambda: np.random.default_rng(1)
+    density = np.full((60, 60), 0.5, dtype=np.float32)
+    short = satellite.crown_heights(density, rng(), size=np.zeros((60, 60)))
+    tall = satellite.crown_heights(density, rng(), size=np.ones((60, 60)))
+    assert (tall > 0).mean() > (short > 0).mean()

@@ -15,6 +15,10 @@ TURN_SMOOTHING = 0.06       # seconds; turns ease into their final angle instead
 LOOK_AHEAD = 1.2            # tiles along the route the drone faces, so it turns into corners early
 REST_TIME = 0.15            # seconds hovering before the drone counts as stopped (starts its next flight from 0)
 
+# --- Terrain ---
+NATURAL_TERRAIN = True      # mountain ranges, rivers, valleys, fields and trails (False: the old random hills and lakes)
+TREE_HEIGHT = (8, 40)       # metres: shortest and tallest trees (the drone flies over the treetops)
+
 # --- Battery ---
 BATTERY_CAPACITY = 240.0    # seconds the drone can hover on a full charge (flying uses it faster)
 MOVE_DRAIN = 0.25           # flying at cruise speed uses 25% more charge than hovering
@@ -28,7 +32,8 @@ METRES_PER_ELEVATION = 10   # one elevation unit is 10 m; lake level is 0 m
 CRUISE_HEIGHT = 60          # metres the drone flies above the highest ground nearby
 LOOKAHEAD_TILES = 2         # the drone clears the highest ground this many tiles around it
 ALTITUDE_SMOOTHING = 0.4    # seconds the drone takes to settle at a new height
-MIN_CLEARANCE = 20          # metres; safety floor, the drone never gets closer to the ground
+MIN_CLEARANCE = 20          # metres; safety floor, the drone never gets closer to the ground or treetops
+DRONE_MAX_ALTITUDE = 400    # metres; the drone can't fly higher, so it goes around taller mountains
 
 # --- Window ---
 SCREEN_WIDTH = 1050         # Tile area is a square, sidebar takes up 250 px on the left side

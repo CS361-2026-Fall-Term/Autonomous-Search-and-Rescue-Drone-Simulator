@@ -91,6 +91,7 @@ class Game:
                                  ui_scale=self.ui_scale, background_bake=True)
         self.sim = Simulation(MAP_WIDTH, MAP_HEIGHT, seed=seed)
         self.sim.requested_size = (MAP_WIDTH, MAP_HEIGHT)   # map size picked on the setup screen
+        self.sim.requested_landscape = dict(self.renderer.panel.landscape)   # forest, fields, trails
         self._size_changed_at = None
         self._press = None        # where the left button went down on the map (a click or a drag)
         self._panning = False
@@ -241,8 +242,8 @@ class Game:
 
     def apply_map_size(self, force: bool = False):
         """
-        Make a new map once the size chosen on the setup screen has stayed the same for
-        MAP_SIZE_SETTLE seconds (so clicking through sizes doesn't make a map for each one).
+        Make a new map once the size or landscape chosen on the setup screen has stayed the
+        same for MAP_SIZE_SETTLE seconds (so clicking through sizes doesn't make a map for each one).
         """
         if self._size_changed_at is None:
             return
@@ -250,12 +251,15 @@ class Game:
             return
         self._size_changed_at = None
         width, height = self.sim.requested_size
-        if (width, height) == (self.sim.terrain.width, self.sim.terrain.height):
+        landscape = dict(self.sim.requested_landscape)
+        if ((width, height) == (self.sim.terrain.width, self.sim.terrain.height)
+                and landscape == self.sim.landscape):
             return
         self.show_message(f"Making a {width} × {height} map…")
         person_type, elapsed = self.sim.person_type, self.sim.elapsed_minutes
-        self.sim = Simulation(width, height)
+        self.sim = Simulation(width, height, landscape=landscape)
         self.sim.requested_size = (width, height)
+        self.sim.requested_landscape = landscape
         self.sim.person_type, self.sim.elapsed_minutes = person_type, elapsed
         self.sim.setup_elapsed_hours = elapsed / 60.0
         self.renderer.probability_map = None
@@ -279,6 +283,9 @@ class Game:
         self.sim.setup_elapsed_hours = panel.elapsed_minutes / 60.0
         if tuple(panel.map_size) != tuple(self.sim.requested_size):
             self.sim.requested_size = tuple(panel.map_size)
+            self._size_changed_at = time.perf_counter()
+        if panel.landscape != getattr(self.sim, "requested_landscape", None):
+            self.sim.requested_landscape = dict(panel.landscape)
             self._size_changed_at = time.perf_counter()
 
     def get_lkp(self):
