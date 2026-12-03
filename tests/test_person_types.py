@@ -347,12 +347,12 @@ def test_person_menu_works_with_the_keyboard():
 
 def test_hours_and_minutes_arrows_change_the_time():
     panel = make_panel()                                   # starts at 1:00
-    panel.handle_setup_click(panel.time_steppers[("hours", +1)].center)
+    panel.handle_setup_click(panel.steppers[("hours", +1)].center)
     assert panel.elapsed_minutes == 120
-    panel.handle_setup_click(panel.time_steppers[("minutes", +1)].center)
+    panel.handle_setup_click(panel.steppers[("minutes", +1)].center)
     assert panel.elapsed_minutes == 125
-    panel.handle_setup_click(panel.time_steppers[("minutes", -1)].center)
-    panel.handle_setup_click(panel.time_steppers[("minutes", -1)].center)
+    panel.handle_setup_click(panel.steppers[("minutes", -1)].center)
+    panel.handle_setup_click(panel.steppers[("minutes", -1)].center)
     assert panel.elapsed_minutes == 115                    # 1:55: minutes borrow from the hour
 
 
@@ -376,11 +376,81 @@ def test_mouse_wheel_over_a_box_changes_it():
     assert not panel.handle_setup_wheel((600, 400), 1)     # elsewhere: nothing happens
 
 
-def test_setup_controls_stay_inside_the_status_area():
+def type_into(panel, field, keys):
+    import pygame
+    panel.handle_setup_click(getattr(panel, f"{field}_rect").midleft)
+    for key in keys:
+        if isinstance(key, str):
+            event = pygame.event.Event(pygame.KEYDOWN, key=pygame.key.key_code(key), unicode=key)
+        else:
+            event = pygame.event.Event(pygame.KEYDOWN, key=key, unicode="")
+        assert panel.handle_setup_key(event)
+
+
+def test_typing_hours_and_minutes():
+    import pygame
+    panel = make_panel()                                   # 1:00
+    type_into(panel, "hours", ["3", pygame.K_TAB, "4", "5", pygame.K_RETURN])
+    assert panel.elapsed_minutes == 3 * 60 + 45
+    assert panel.editing_field is None
+
+
+def test_typed_numbers_stay_within_limits():
+    import pygame
+    from sidebar import MAX_ELAPSED_HOURS
     panel = make_panel()
-    for rect in (panel.person_selector_rect, panel.hours_rect, panel.minutes_rect):
-        assert panel.rect.contains(rect)
-        assert rect.bottom <= panel.divider_ys[1]
+    type_into(panel, "minutes", ["9", "0", pygame.K_RETURN])
+    assert panel.elapsed_minutes == 60 + 59                # minutes top out at 59
+    type_into(panel, "hours", ["9", "9", pygame.K_RETURN])
+    assert panel.elapsed_minutes == MAX_ELAPSED_HOURS * 60  # hours top out at the limit
+
+
+def test_escape_cancels_typing_and_clicking_away_keeps_it():
+    import pygame
+    panel = make_panel()
+    type_into(panel, "hours", ["5", pygame.K_ESCAPE])
+    assert panel.elapsed_minutes == 60                     # unchanged
+    type_into(panel, "hours", ["2"])
+    assert not panel.handle_setup_click((600, 400))        # a map click isn't swallowed...
+    assert panel.elapsed_minutes == 120                    # ...but what was typed is kept
+
+
+def test_backspace_and_arrows_while_typing():
+    import pygame
+    panel = make_panel()
+    type_into(panel, "minutes", ["4", "7", pygame.K_BACKSPACE, pygame.K_RETURN])
+    assert panel.elapsed_minutes == 64
+    type_into(panel, "minutes", [pygame.K_UP])             # arrow keys still step
+    assert panel.elapsed_minutes == 65
+
+
+def test_typing_a_map_size_keeps_it_between_20_and_100():
+    import pygame
+    panel = make_panel()
+    type_into(panel, "width", ["7", "3", pygame.K_TAB, "1", "2", "0", pygame.K_RETURN])
+    assert panel.map_size == (73, 100)
+
+
+def test_setup_controls_stay_inside_the_status_area():
+    from sidebar import Sidebar, MIN_HEIGHT
+    for panel in (make_panel(), Sidebar(250, MIN_HEIGHT), Sidebar(350, 1000, 1.25)):
+        for rect in (panel.person_selector_rect, *panel.setup_boxes.values()):
+            assert panel.rect.contains(rect)
+            assert rect.bottom <= panel.divider_ys[1]
+
+
+def test_map_size_boxes_step_by_five_between_20_and_100():
+    panel = make_panel()
+    assert panel.map_size == (50, 40)
+    panel.handle_setup_click(panel.steppers[("width", +1)].center)
+    assert panel.map_size == (55, 40)
+    panel.handle_setup_wheel(panel.height_rect.center, -1)
+    assert panel.map_size == (55, 35)
+    for _ in range(30):
+        panel.step("width", +1)
+        panel.step("height", -1)
+    assert panel.map_size == (100, 20)
+    assert panel.at_limit("width", +1) and panel.at_limit("height", -1)
 
 
 def test_start_screen_text_stays_inside_the_sidebar():
