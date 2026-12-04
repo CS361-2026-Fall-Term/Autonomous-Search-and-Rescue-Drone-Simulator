@@ -58,6 +58,8 @@ LIGHT_BRUSH = (0.27, 0.43, 0.13)
 LOW_ROCK = (0.42, 0.39, 0.35)
 HIGH_ROCK = (0.58, 0.56, 0.53)
 SNOW = (0.86, 0.88, 0.91)
+TAN_ROCK = (0.60, 0.55, 0.46)         # warmer, browner rock mixed in with the grey
+SNOW_SHADOW = (-0.09, -0.03, 0.05)    # snow in shadow turns blue (added to red, green, blue)
 HAZE = (0.70, 0.75, 0.80)
 CONTOUR_COLOR = (250, 250, 240)       # 0-255: drawn by the renderer as its own layer
 
@@ -87,6 +89,11 @@ GRAIN = 0.05            # fine detail on land
 RIDGE_STRENGTH = 0.25   # erosion gullies on rock: darker in the gullies
 ROCK_RELIEF = 6.0       # erosion gullies on rock: lit on one side, shaded on the other
 MOUNTAIN_RELIEF = 10.0  # elevation units: how far crests rise above (and gullies cut below) the smooth mountain
+SCREE = 0.35            # light and dark streaks running straight down rocky slopes (scree, rockfall chutes)
+SCREE_LENGTH = 9        # how long the streaks are, in steps of about a pixel
+SNOW_SMOOTH = 0.7       # snow fills in small bumps: snowfields look smooth, rock ridges stay sharp
+STEEP_ROCK = (14, 26)   # slope (height per tile) at which snow starts to slide off, and where it's all bare rock
+MOUNTAIN_SHADE = 0.6    # extra light and shadow on mountains, for deep shaded valleys and bright faces
 CREST_CELLS = (40, 20, 10, 5, 2.5)   # sizes of the ridges on mountains, in pixels at REFERENCE_TILE_PX
 SNOW_LINE = 0.85        # share of the elevation range above which snow patches start on rock
 PEAK_SNOW = (0.56, 0.68)    # peaks too high for the drone: bare rock low down, all snow by the top
@@ -390,6 +397,35 @@ def contour_layer(codes, elevation, tile_w: int, tile_h: int) -> np.ndarray:
     alpha = contour_alpha(height, tile_w / REFERENCE_TILE_PX) * (1 - np.clip(water * 2, 0, 1))
     return (alpha * 255).astype(np.uint8)
 
+def scree_streaks(height: np.ndarray, rng, steps: int = SCREE_LENGTH) -> np.ndarray:
+    """
+    Thin streaks (about -1 to 1) that run straight down every slope, like scree, talus and
+    rockfall chutes on a mountainside seen from above. Random grain is smeared along the
+    downhill direction (line integral convolution), at half resolution to keep it quick.
+    """
+    small = height[::2, ::2]
+    rows, cols = small.shape
+    if rows < 2 or cols < 2:
+        return np.zeros_like(height)
+    gy, gx = np.gradient(small)
+    length = np.hypot(gx, gy) + 1e-6
+    ux, uy = gx / length, gy / length
+    grain = rng.random(small.shape).astype(np.float32)
+    total = grain.copy()
+    ys, xs = np.mgrid[0:rows, 0:cols].astype(np.float32)
+    for sign in (1, -1):                       # follow the slope both uphill and downhill
+        px, py = xs.copy(), ys.copy()
+        for _ in range(steps):
+            ix = np.clip(np.rint(px).astype(int), 0, cols - 1)
+            iy = np.clip(np.rint(py).astype(int), 0, rows - 1)
+            px += sign * ux[iy, ix]
+            py += sign * uy[iy, ix]
+            total += grain[np.clip(np.rint(py).astype(int), 0, rows - 1),
+                           np.clip(np.rint(px).astype(int), 0, cols - 1)]
+    total = (total - total.mean()) / (total.std() + 1e-6)
+    big = np.repeat(np.repeat(total, 2, axis=0), 2, axis=1)[:height.shape[0], :height.shape[1]]
+    return np.clip(big / 1.8, -1, 1)
+
 
 def crests(shape: tuple, px_scale: float, rng) -> np.ndarray:
     """
@@ -562,13 +598,29 @@ def bake(codes, elevation, moisture, tile_w: int, tile_h: int, seed: int = 0,
     worn = smoothstep(0.35, 0.0, m + 0.3 * patches) * smoothstep(0.2, 0.5, hue)
     grass = grass + (np.asarray(WORN_DIRT, dtype=np.float32) - grass) * (worn * WORN_SPOTS)[..., None]
     rock = mix(LOW_ROCK, HIGH_ROCK, (e - ROCK_SHADES[0]) / ROCK_SHADES[1]) * (1 - RIDGE_STRENGTH / 2 + RIDGE_STRENGTH * ridges)[..., None]
-    snow_patches = smoothstep(0, 0.12, e - SNOW_LINE + 0.05 * detail - 0.06 * ridges)
+    # Mountain texture: bands of tan and grey rock, scree streaks running down the slopes, and
+    # snow that only lies where the ground is gentle enough to hold it.
+    rock = rock + (np.asarray(TAN_ROCK, dtype=np.float32) - rock) * (0.5 * smoothstep(-0.1, 0.5, patches + 0.4 * hue))[..., None]
+    if mountain.any():
+        streaks = scree_streaks(height, rng) * mountain
+        sy, sx = np.gradient(height)
+        steep = np.hypot(sx, sy) * tile_w
+    else:
+        streaks, steep = np.zeros(shape, dtype=np.float32), np.zeros(shape, dtype=np.float32)
+    rock = rock * (1 + SCREE * streaks)[..., None]
+    holds_snow = 1 - smoothstep(*STEEP_ROCK, steep)
+    snow_patches = smoothstep(0, 0.12, e - SNOW_LINE + 0.05 * detail - 0.06 * ridges) * holds_snow
     rock = rock + (np.asarray(SNOW, dtype=np.float32) - rock) * snow_patches[..., None]
     floor = np.broadcast_to(np.asarray(FOREST_FLOOR, dtype=np.float32), shape + (3,))
     # Peaks: bare high rock lower down, snowfields higher up with rock along the ridges and gullies.
     snowfield = mix(HIGH_ROCK, SNOW, smoothstep(0.15, 0.55, detail * 0.5 + 0.9 - 0.6 * (1 - ridges)))
-    snow_cover = smoothstep(*PEAK_SNOW, e + 0.03 * detail - 0.04 * (1 - ridges))
-    snow = mix(HIGH_ROCK, (0, 0, 0), 0.05 * (1 - ridges)) * (1 - snow_cover[..., None]) + snowfield * snow_cover[..., None]
+    snow_cover = smoothstep(*PEAK_SNOW, e + 0.03 * detail - 0.04 * (1 - ridges)) * holds_snow
+    snowfield = snowfield * (1 + 0.04 * streaks)[..., None]           # faint flow lines in the snow
+    if mountain.any():                                                # snow smooths over small bumps
+        smooth = box_blur(height, max(1, tile_w // 5))
+        height = height + (smooth - height) * (weights[SNOW_C] * snow_cover * SNOW_SMOOTH)
+    bare_peak = mix(HIGH_ROCK, TAN_ROCK, 0.35 * smoothstep(-0.1, 0.5, patches)) * (1 + SCREE * streaks)[..., None]
+    snow = mix(bare_peak, (0, 0, 0), 0.05 * (1 - ridges)) * (1 - snow_cover[..., None]) + snowfield * snow_cover[..., None]
     # Fields: natural bare earth, beige where dry, brown, and deep brown mud where wet.
     soil = np.clip(m * 1.2 + 0.35 * patches + 0.2 * hue - 0.25, 0, 1)
     field = mix(DRY_FIELD, FIELD_BROWN, smoothstep(0.0, 0.55, soil))
@@ -646,8 +698,12 @@ def bake(codes, elevation, moisture, tile_w: int, tile_h: int, seed: int = 0,
     water_surface = low + WATER_LEVEL * (high - low)
     flat_water = height * land + np.maximum(water_surface, height) * weights[WATER_C]
     light = hillshade(flat_water, k) * occlusion(flat_water, OCCLUSION_SPREAD * tile_w)
+    light = 1 + (light - 1) * (1 + MOUNTAIN_SHADE * mountain)          # deeper relief on mountains
     light = np.where(weights[SNOW_C] > 0, np.minimum(light, 1 + (light - 1) * 0.4), light)   # no glowing snow
     image *= light[..., None]
+    snowy = weights[SNOW_C] * snow_cover + weights[ROCK_C] * snow_patches
+    in_shadow = np.clip((1 - light) * 1.6, 0, 1) * snowy
+    image = image + np.asarray(SNOW_SHADOW, dtype=np.float32) * in_shadow[..., None]   # blue snow in shadow
 
     # A little desaturation and haze, like a photo taken from high up.
     grey = image.mean(axis=2, keepdims=True)
