@@ -856,8 +856,7 @@ class Renderer:
                     (self.map_width * d, self.map_height * d))
             picture = small
             self._searched_cache = (key, picture)
-            self._blit_map_layer(backdrop, composite, composite.get_width() / self.map_width,
-                                 smooth=quality == "smooth")
+            self._blit_map_layer(self.screen, picture, SEARCHED_DETAIL, smooth=not self.camera_moving)
 
     def _fill_tiles(self, cells, color: tuple, outline: bool = True):
         """Shade tiles with a see-through color, optionally with a solid edge."""
