@@ -95,6 +95,18 @@ ALPINE = (0.38, 0.47)       # grass turns alpine between these shares of the ran
 
 # Fields and trails
 FIELD_TEXTURE = 0.12    # extra rough grain on bare earth
+
+# Ground detail: fields (bare earth and mud) and grassland
+PUDDLE = (0.17, 0.18, 0.16)           # standing water in mud: dark, with a faint sky sheen
+DUST = (0.76, 0.67, 0.50)             # pale, sun-dried crust on the driest ground
+WEED = (0.34, 0.42, 0.18)             # tufts of grass and weeds growing in a field
+WORN_DIRT = (0.55, 0.47, 0.33)        # bare, trampled spots in dry grass
+PUDDLES = 0.5           # how much of the wettest mud holds puddles (0: none)
+FIELD_WEEDS = 0.2       # how much of a field has grass tufts (more toward its edges)
+FIELD_STONES = 0.04     # how thickly small stones are scattered over fields
+GRASS_TEXTURE = 0.14    # fine light and dark clumps across grass
+TUSSOCKS = 0.25         # how thickly small darker tussocks dot the grass
+WORN_SPOTS = 0.35       # how strongly the driest grass wears through to dirt
 TRAIL_WIDTH = 0.16      # share of a tile (never under 1.5 pixels)
 TRAIL_CLEARING = 2.2    # trees are cleared this many path widths around a trail
 TRAIL_ZIGZAG = 0.45     # tiles: how far a trail swings side to side where it zigzags
@@ -542,6 +554,13 @@ def bake(codes, elevation, moisture, tile_w: int, tile_h: int, seed: int = 0,
     grass = mix(DRY_GRASS, LUSH_GRASS, m + 0.25 * patches + 0.15 * hue)
     grass = grass + (np.asarray(GRASS_TAN, dtype=np.float32) - grass) * np.clip(-patches * 1.5, 0, 0.6)[..., None]
     grass = grass + (np.asarray(ALPINE_GRASS, dtype=np.float32) - grass) * smoothstep(*ALPINE, e)[..., None]
+        # Ground detail: fine clumps of lighter and darker grass, and bare trampled spots where it's driest.
+    clumps = fractal_noise(shape, cells(4, 2, 1), rng)
+    grass = grass * (1 + GRASS_TEXTURE * clumps)[..., None]
+    tussock = smoothstep(0.5 - TUSSOCKS, 0.75 - TUSSOCKS, detail)                        # small darker tussocks
+    grass = grass * (1 - 0.12 * tussock)[..., None]
+    worn = smoothstep(0.35, 0.0, m + 0.3 * patches) * smoothstep(0.2, 0.5, hue)
+    grass = grass + (np.asarray(WORN_DIRT, dtype=np.float32) - grass) * (worn * WORN_SPOTS)[..., None]
     rock = mix(LOW_ROCK, HIGH_ROCK, (e - ROCK_SHADES[0]) / ROCK_SHADES[1]) * (1 - RIDGE_STRENGTH / 2 + RIDGE_STRENGTH * ridges)[..., None]
     snow_patches = smoothstep(0, 0.12, e - SNOW_LINE + 0.05 * detail - 0.06 * ridges)
     rock = rock + (np.asarray(SNOW, dtype=np.float32) - rock) * snow_patches[..., None]
@@ -555,6 +574,26 @@ def bake(codes, elevation, moisture, tile_w: int, tile_h: int, seed: int = 0,
     field = mix(DRY_FIELD, FIELD_BROWN, smoothstep(0.0, 0.55, soil))
     field = field + (np.asarray(MUD, dtype=np.float32) - field) * smoothstep(0.55, 1.0, soil)[..., None]
     field = field * (1 + FIELD_TEXTURE * detail)[..., None]          # clods and puddles
+    field = field * (1 + FIELD_TEXTURE * detail)[..., None]          # clods
+    # More detail: mottled earth, pale dust where dry, puddles in the wettest mud, stones,
+    # and tufts of grass and weeds, thicker toward the edges of a field.
+    field = field * (1 + 0.10 * hue)[..., None]
+    field = field + (np.asarray(DUST, dtype=np.float32) - field) * (smoothstep(0.25, 0.0, soil) * smoothstep(0.1, 0.6, hue) * 0.6)[..., None]
+    in_field = weights[FIELD_C] > 0.5
+    wettest = np.quantile(soil[in_field], 0.75) if in_field.any() else 1.0   # puddles in the wettest quarter
+    puddle = (smoothstep(wettest, wettest + 0.12, soil) * smoothstep(0.25, 0.45, fractal_noise(shape, cells(8, 4), rng))
+              * smoothstep(0.35, 0.6, soil) * PUDDLES)
+    sheen = mix(PUDDLE, SHALLOW_WATER, 0.25 + 0.25 * detail)
+    field = field + (sheen - field) * puddle[..., None]
+    edge = smoothstep(0.95, 0.4, weights[FIELD_C])                   # 1 toward a field's edge
+    weedy = smoothstep(0.1, 0.5, patches) * FIELD_WEEDS + 0.4 * edge
+    tuft, tuft_tint = crown_heights(np.clip(weedy, 0, 1) * weights[FIELD_C] * (1 - puddle), rng, k * 0.35, tints=True)
+    tufts = smoothstep(0.0, 0.3, tuft)
+    weed = mix(WEED, DRY_GRASS, 0.5 * tuft_tint) * (0.8 + 0.35 * tuft)[..., None]   # lit tops, darker sides
+    field = field + (weed - field) * tufts[..., None]
+    pebbles = crown_heights(np.full(shape, FIELD_STONES, dtype=np.float32), rng, k * 0.22)  # small round stones
+    stones = smoothstep(0.0, 0.4, pebbles) * (1 - puddle) * (1 - tufts)
+    field = field * (1 + 0.22 * stones * np.sign(detail + 0.3))[..., None]  # mostly pale stones, some dark
 
     image = np.zeros(shape + (3,), dtype=np.float32)
     for layer, color in enumerate((water, sand, grass, floor, rock, snow, field)):
