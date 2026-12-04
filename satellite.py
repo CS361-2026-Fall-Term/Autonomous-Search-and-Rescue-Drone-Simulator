@@ -10,6 +10,8 @@ forests are made of individual sunlit tree crowns, meadows are mottled with
 shrubs, rock is eroded into gullies, and valleys sit in soft shadow.
 """
 
+import math
+
 import numpy as np
 
 import config
@@ -46,9 +48,13 @@ TRAIL_DIRT = (0.70, 0.58, 0.41)       # beige, packed earth worn by walkers
 TRAIL_EDGE = (0.48, 0.37, 0.25)       # browner along the sides
 BRIDGE = (0.42, 0.30, 0.19)           # where a trail crosses water: wooden footbridge
 FOREST_FLOOR = (0.12, 0.15, 0.09)     # seen in gaps between tree crowns
-DRY_CANOPY = (0.22, 0.29, 0.15)
-WET_CANOPY = (0.11, 0.20, 0.11)
-LIGHT_CANOPY = (0.30, 0.36, 0.18)     # brighter, leafier stands mixed in
+# Canopy greens, darkest to lightest: old conifer stands, mixed woods, young leafy trees
+# (alder and maple along creeks, regrowth in clearings). Each crown gets its own shade.
+DARK_CANOPY = (0.04, 0.10, 0.05)
+MID_CANOPY = (0.09, 0.19, 0.07)
+LIGHT_CANOPY = (0.24, 0.38, 0.12)
+BRUSH = (0.17, 0.30, 0.09)            # shrubs and small trees in the open: between forest and grass
+LIGHT_BRUSH = (0.27, 0.43, 0.13)
 LOW_ROCK = (0.42, 0.39, 0.35)
 HIGH_ROCK = (0.58, 0.56, 0.53)
 SNOW = (0.86, 0.88, 0.91)
@@ -67,12 +73,21 @@ FOREST_DENSITY = 0.92   # chance of a crown in each cell deep inside a forest
 TALL_CROWNS = 0.6       # the tallest trees' crowns are this much wider than the shortest (0: all alike)
 MEADOW_TREES = 0.05     # chance of a lone tree in each cell on the wettest meadows
 TREE_SHADOW = 0.55      # ground brightness in a tree's shadow
+CROWN_TINT = 0.5        # how much each crown's shade differs from its neighbors'
+STAND_TINT = 1.0        # how much whole stands (a few tiles across) differ: dark conifer vs light leafy
+CREEK_TINT = 0.35       # trees by water are lighter (leafy alder, maple), like a creek seen from above
+OLD_GROWTH_TINT = 0.3   # tall old trees are darker
+BRUSH_DENSITY = 0.85    # chance of a shrub in each small cell inside a brush patch
+BRUSH_SHARE = 0.35      # roughly this share of open grass is brush (more of it next to forests)
+BRUSH_SIZE = 0.45       # shrubs are spaced this much closer than trees (and so are smaller)
 
 # Ground detail
 MOTTLE = 0.14           # broad light and dark patches on land
 GRAIN = 0.05            # fine detail on land
 RIDGE_STRENGTH = 0.25   # erosion gullies on rock: darker in the gullies
 ROCK_RELIEF = 6.0       # erosion gullies on rock: lit on one side, shaded on the other
+MOUNTAIN_RELIEF = 10.0  # elevation units: how far crests rise above (and gullies cut below) the smooth mountain
+CREST_CELLS = (40, 20, 10, 5, 2.5)   # sizes of the ridges on mountains, in pixels at REFERENCE_TILE_PX
 SNOW_LINE = 0.85        # share of the elevation range above which snow patches start on rock
 PEAK_SNOW = (0.56, 0.68)    # peaks too high for the drone: bare rock low down, all snow by the top
 ROCK_SHADES = (0.42, 0.30)  # rock goes from LOW_ROCK at this share of the range, to HIGH_ROCK this much higher
@@ -82,6 +97,13 @@ ALPINE = (0.38, 0.47)       # grass turns alpine between these shares of the ran
 FIELD_TEXTURE = 0.12    # extra rough grain on bare earth
 TRAIL_WIDTH = 0.16      # share of a tile (never under 1.5 pixels)
 TRAIL_CLEARING = 2.2    # trees are cleared this many path widths around a trail
+TRAIL_ZIGZAG = 0.45     # tiles: how far a trail swings side to side where it zigzags
+TRAIL_SWITCHBACK = 0.03 # height change (share of the range) per tile at which a trail zigzags fully (switchbacks)
+
+# Sharpness
+SHARPEN = 0.3           # unsharp mask: how much fine edges (crowns, paths, ridges) are crisped up
+CROWN_EDGE = 0.18        # crown height over which a crown's edge fades in (smaller: crisper outlines)
+LEAF_TEXTURE = 0.15     # clumps of leaves across each crown
 
 # Light and shade
 HEIGHT_BLUR = 0.6       # tiles: smooths the tile heights so slopes and contours are round
@@ -200,24 +222,57 @@ def tile_cover(codes: np.ndarray) -> np.ndarray:
     return cover
 
 
-def trail_layer(trails, shape: tuple, tile_w: float, tile_h: float, rng) -> tuple:
+def trail_points(path, nudge, swing, rows: int, cols: int) -> np.ndarray:
     """
-    Hiking trails as narrow, winding dirt paths. trails: lists of (x, y) tiles in walking order.
+    Where a trail passes through each of its tiles, in tile units. Each point is pushed sideways,
+    alternately left and right, by swing (0 to 1) of that tile: a zigzag where swing is high,
+    a straight run where it is near 0. The side depends only on the tile (not on which trail or
+    which way it is walked), so trails that share tiles share one path.
+    """
+    points = []
+    for i, (x, y) in enumerate(path):
+        before, after = path[max(i - 1, 0)], path[min(i + 1, len(path) - 1)]
+        dx, dy = after[0] - before[0], after[1] - before[1]
+        if (dx, dy) < (0, 0):                      # the same sideways direction both ways along a trail
+            dx, dy = -dx, -dy
+        length = math.hypot(dx, dy) or 1.0
+        side = (-dy / length, dx / length)
+        ty, tx = min(y, rows - 1), min(x, cols - 1)
+        step = x if abs(dx) >= abs(dy) else y      # counts up one tile per step, either way along the trail
+        sign = 1 if step % 2 else -1
+        push = sign * TRAIL_ZIGZAG * swing[ty, tx]
+        points.append((x + 0.5 + side[0] * push + nudge[ty, tx, 0],
+                       y + 0.5 + side[1] * push + nudge[ty, tx, 1]))
+    if len(points) > 1:
+        points[0] = (path[0][0] + 0.5, path[0][1] + 0.5)
+        points[-1] = (path[-1][0] + 0.5, path[-1][1] + 0.5)
+    return np.array(points, dtype=np.float64)
+
+
+def trail_layer(trails, shape: tuple, tile_w: float, tile_h: float, rng, elevation=None) -> tuple:
+    """
+    Hiking trails as narrow dirt paths that zigzag up slopes (switchbacks) and here and there on
+    the flat, with straight runs in between. trails: lists of (x, y) tiles in walking order.
+    elevation: optional tile heights; steeper ground makes a trail zigzag more.
     Returns (path coverage 0-1, how far across the path each pixel is: 0 middle, 1 edge).
     """
     across = np.full(shape, 9.0, dtype=np.float32)
     half = max(0.75, TRAIL_WIDTH * tile_w / 2)
-    # Each tile's path point is a little off its center, the same for every trail through it,
-    # so trails that share tiles share one path.
-    rows, cols = round(shape[0] / tile_h), round(shape[1] / tile_w)
-    nudge = rng.uniform(-0.18, 0.18, (max(rows, 1), max(cols, 1), 2))
+    rows, cols = max(1, round(shape[0] / tile_h)), max(1, round(shape[1] / tile_w))
+    nudge = rng.uniform(-0.1, 0.1, (rows, cols, 2))
+    # How much each tile's trail swings side to side: patches of wiggle, plus switchbacks on slopes.
+    wiggle = smoothstep(-0.2, 0.5, value_noise((rows, cols), 4.0, rng))
+    swing = wiggle * 0.7
+    if elevation is not None and rows > 1 and cols > 1:
+        e = np.asarray(elevation, dtype=np.float32)[:rows, :cols]
+        span = max(float(config.MAX_ELEVATION - config.MIN_ELEVATION), 1.0)
+        gy, gx = np.gradient(e / span)
+        swing = np.maximum(swing, smoothstep(0.0, TRAIL_SWITCHBACK, np.hypot(gx, gy)))
     for path in trails or []:
         if len(path) < 2:
             continue
-        points = np.array([((x + 0.5 + nudge[min(y, rows - 1), min(x, cols - 1), 0]) * tile_w,
-                            (y + 0.5 + nudge[min(y, rows - 1), min(x, cols - 1), 1]) * tile_h)
-                           for x, y in path], dtype=np.float64)
-        for _ in range(3):                         # round off the corners (Chaikin's method)
+        points = trail_points(path, nudge, swing, rows, cols) * (tile_w, tile_h)
+        for _ in range(1):                         # take the very tips off the corners (Chaikin's method)
             q = 0.75 * points[:-1] + 0.25 * points[1:]
             r = 0.25 * points[:-1] + 0.75 * points[1:]
             points = np.vstack([points[:1], np.column_stack([q, r]).reshape(-1, 2), points[-1:]])
@@ -324,12 +379,30 @@ def contour_layer(codes, elevation, tile_w: int, tile_h: int) -> np.ndarray:
     return (alpha * 255).astype(np.uint8)
 
 
-def crown_heights(density: np.ndarray, rng, px_scale: float = 1.0, size=None) -> np.ndarray:
+def crests(shape: tuple, px_scale: float, rng) -> np.ndarray:
+    """
+    Mountain relief (about 0 to 1): branching knife-edge ridges with V-shaped gullies between
+    them, from a few tiles across down to a few pixels. Each finer layer is strongest along
+    the ridges of the layer before it, the way spurs branch off a main ridge.
+    """
+    total = np.zeros(shape, dtype=np.float32)
+    weight, amplitude, along_ridge = 0.0, 1.0, np.ones(shape, dtype=np.float32)
+    for cell in CREST_CELLS:
+        ridge = 1 - np.abs(value_noise(shape, cell * px_scale, rng))   # a sharp crest where the noise crosses 0
+        total += amplitude * ridge * along_ridge
+        weight += amplitude
+        along_ridge = np.clip(ridge * 1.6, 0, 1)
+        amplitude *= 0.6
+    return total / weight
+
+
+def crown_heights(density: np.ndarray, rng, px_scale: float = 1.0, size=None, tints: bool = False):
     """
     Round tree crowns as a height field (0 = ground, up to 1 at a crown's top).
     The map is split into small cells; each cell may hold one crown at a random
     spot with a random size, with a chance set by `density` (0-1) there.
     size: optional per-pixel 0-1 tree height; taller trees get wider crowns.
+    tints: also return each pixel's crown tint (a random 0-1 number per crown), as (height, tint).
     """
     rows, cols = density.shape
     s = CROWN_SPACING * px_scale
@@ -343,41 +416,78 @@ def crown_heights(density: np.ndarray, rng, px_scale: float = 1.0, size=None) ->
         radius = radius * (1 + TALL_CROWNS * (size[spot] - 0.5))
     present = rng.random((cell_rows, cell_cols)) < at_spot
     # Per cell: spot y, spot x, and 1 / radius^2 (huge where there is no crown, so it adds nothing).
-    crowns = np.stack([spot_y, spot_x, np.where(present, 1 / radius ** 2, 1e9)]).astype(np.float32)
+    crowns = np.stack([spot_y, spot_x, np.where(present, 1 / radius ** 2, 1e9),
+                       rng.random((cell_rows, cell_cols))]).astype(np.float32)
 
     py = np.arange(rows, dtype=np.float32)[:, None] + 0.5
     px = np.arange(cols, dtype=np.float32)[None, :] + 0.5
     cy = (py[:, 0] // s).astype(int)
     cx = (px[0] // s).astype(int)
     height = np.zeros((rows, cols), dtype=np.float32)
+    tint = np.zeros((rows, cols), dtype=np.float32)
     for dy in (-1, 0, 1):                       # a crown can reach into neighboring cells
         by_row = np.take(crowns, np.clip(cy + dy, 0, cell_rows - 1), axis=1)
         for dx in (-1, 0, 1):
-            sy, sx, inv_r2 = np.take(by_row, np.clip(cx + dx, 0, cell_cols - 1), axis=2)
+            sy, sx, inv_r2, shade = np.take(by_row, np.clip(cx + dx, 0, cell_cols - 1), axis=2)
             dome = 1 - ((py - sy) ** 2 + (px - sx) ** 2) * inv_r2
+            if tints:
+                tint = np.where(dome > height, shade, tint)   # the crown on top gives its tint
             np.maximum(height, dome, out=height)
-    return np.sqrt(height)
+    height = np.sqrt(height)
+    return (height, tint) if tints else height
+
+
+def canopy_color(lightness: np.ndarray) -> np.ndarray:
+    """Canopy green for a lightness of 0 (dark old conifers) through 0.5 (mixed) to 1 (light, leafy)."""
+    low = mix(DARK_CANOPY, MID_CANOPY, lightness * 2)
+    high = mix(MID_CANOPY, LIGHT_CANOPY, lightness * 2 - 1)
+    return np.where((lightness < 0.5)[..., None], low, high)
 
 
 def trees(forest: np.ndarray, meadow: np.ndarray, moisture: np.ndarray,
-          patches: np.ndarray, rng, px_scale: float = 1.0, stature=None, clearing=None) -> tuple:
+          patches: np.ndarray, rng, px_scale: float = 1.0, stature=None, clearing=None,
+          stands=None, near_water=None, brush=None) -> tuple:
     """
-    Individual tree crowns. Returns (coverage 0-1 per pixel, crown colors, shadow 0-1 per pixel).
-    Crowns are dense inside forests, thin out at their edges, and stand alone
-    here and there on wet meadows. Each crown is lit on its north-west side,
-    shaded on the other, and casts a short shadow to the south-east.
+    Individual tree crowns, and shrubs out in the open. Returns (coverage 0-1 per pixel,
+    colors, shadow 0-1 per pixel). Crowns are dense inside forests, thin out at their edges,
+    and stand alone here and there on wet meadows. Each crown has its own shade of green, and
+    whole stands are darker (old conifers) or lighter (young leafy trees, alders along creeks).
+    brush: optional 0-1 per pixel, where patches of shrubs and small trees grow in the open.
+    Each crown is lit on its north-west side, shaded on the other, and casts a short shadow
+    to the south-east.
     """
     density = FOREST_DENSITY * smoothstep(0.05, 0.6, forest) + MEADOW_TREES * meadow * moisture
     if clearing is not None:
         density = density * (1 - clearing)          # no trees on a trail
-    height = crown_heights(density, rng, px_scale, stature)
-    coverage = smoothstep(0.0, 0.25, height)
+    height, tint = crown_heights(density, rng, px_scale, stature, tints=True)
+    coverage = smoothstep(0.0, CROWN_EDGE, height)
 
     dy, dx = np.gradient(height * CROWN_RELIEF * px_scale)
     shade = np.clip(lit_from_north_west(dx, dy), 0.55, 1.35)
-    color = mix(DRY_CANOPY, WET_CANOPY, moisture if stature is None else 0.6 * moisture + 0.5 * stature)
-    color = color + (np.asarray(LIGHT_CANOPY, dtype=np.float32) - color) * np.clip(patches, 0, 1)[..., None] * 0.6
-    color = color * shade[..., None]
+    leaves = value_noise(height.shape, max(1.2, 0.9 * px_scale), rng)     # clumps of leaves
+    shade = shade * (1 + LEAF_TEXTURE * leaves * np.clip(height * 2, 0, 1))
+    zero = np.zeros_like(coverage)
+    lightness = (0.32 + STAND_TINT * (stands if stands is not None else zero)
+                 + CREEK_TINT * (near_water if near_water is not None else zero)
+                 - OLD_GROWTH_TINT * ((stature if stature is not None else 0.5 + zero) - 0.5)
+                 + 0.15 * (patches - 0.2) - 0.15 * (moisture - 0.5)
+                 + CROWN_TINT * (tint - 0.5))
+    color = canopy_color(np.clip(lightness, 0, 1)) * shade[..., None]
+
+    if brush is not None and brush.any():
+        # Shrubs: smaller, lower crowns, a lighter green, each with its own shade.
+        low_density = BRUSH_DENSITY * brush * meadow
+        if clearing is not None:
+            low_density = low_density * (1 - clearing)
+        bush, bush_tint = crown_heights(low_density, rng, px_scale * BRUSH_SIZE, tints=True)
+        bush_cover = smoothstep(0.0, CROWN_EDGE * 1.2, bush) * (1 - coverage)
+        bdy, bdx = np.gradient(bush * CROWN_RELIEF * 0.6 * px_scale * BRUSH_SIZE)
+        bush_shade = np.clip(lit_from_north_west(bdx, bdy), 0.6, 1.3)
+        bush_color = mix(BRUSH, LIGHT_BRUSH, 0.2 + 0.7 * bush_tint * (0.6 + patches))
+        bush_color = bush_color * bush_shade[..., None]
+        total = coverage + bush_cover
+        color = (color * coverage[..., None] + bush_color * bush_cover[..., None]) / np.maximum(total, 1e-6)[..., None]
+        coverage = total
 
     shadow = np.zeros_like(coverage)
     down, right = max(1, round(2 * px_scale)), max(1, round(px_scale))   # cast toward the south-east
@@ -418,6 +528,12 @@ def bake(codes, elevation, moisture, tile_w: int, tile_h: int, seed: int = 0,
     detail = fractal_noise(shape, cells(6, 3, 1.5), rng)      # fine grain
     ridges = 1 - np.abs(fractal_noise(shape, cells(16, 8, 4, 2), rng))
     hue = fractal_noise(shape, cells(12, 6), rng)             # meadow color shifts
+    # Mountains get their own relief, finer than a tile: sharp crests and deep gullies, so
+    # peaks stay crisp up close instead of being smooth, tile-sized bumps.
+    mountain = box_blur(smoothstep(0.15, 0.7, weights[ROCK_C] + weights[SNOW_C]), max(1, tile_w // 3))
+    if mountain.any():
+        height = height + MOUNTAIN_RELIEF * mountain * (crests(shape, k, rng) - 0.5)
+        e = (height - low) / (high - low)
     near_water = box_blur(weights[WATER_C], tile_w // 2)
 
     # Ground color of each cover.
@@ -456,7 +572,7 @@ def bake(codes, elevation, moisture, tile_w: int, tile_h: int, seed: int = 0,
     image *= (1 + weights[ROCK_C] * (rock_light - 1) + weights[SNOW_C] * (snow_light - 1))[..., None]
 
     # Hiking trails: a narrow dirt path, a wooden footbridge where one crosses water.
-    path, across = trail_layer(trails, shape, tile_w, tile_h, rng)
+    path, across = trail_layer(trails, shape, tile_w, tile_h, rng, elevation)
     if path.any():
         dirt = mix(TRAIL_DIRT, TRAIL_EDGE, smoothstep(0.35, 1.0, across) + 0.3 * detail)
         dirt = dirt + (np.asarray(BRIDGE, dtype=np.float32) - dirt) * smoothstep(0.4, 0.7, weights[WATER_C])[..., None]
@@ -472,8 +588,17 @@ def bake(codes, elevation, moisture, tile_w: int, tile_h: int, seed: int = 0,
         low_t, high_t = config.TREE_HEIGHT
         stature = upsample(np.clip((np.asarray(tree_height, dtype=np.float32) - low_t) / (high_t - low_t), 0, 1),
                            row_coords, col_coords)
+    # Stands of darker and lighter trees, and patches of brush in the open (more by forests).
+    stands = fractal_noise(shape, cells(48, 20, 8), rng)
+    brush_noise = fractal_noise(shape, cells(40, 16), rng) + 0.2 * box_blur(weights[FOREST_C], tile_w)
+    grassy = weights[GRASS_C] > 0.5
+    brush = None
+    if grassy.any() and BRUSH_SHARE > 0:
+        cutoff = np.quantile(brush_noise[grassy], 1 - BRUSH_SHARE)
+        brush = smoothstep(cutoff - 0.08, cutoff + 0.08, brush_noise)
+    creek = smoothstep(0.02, 0.4, box_blur(weights[WATER_C], tile_w))
     coverage, canopy, shadow = trees(weights[FOREST_C], weights[GRASS_C], m, patches, rng, k,
-                                     stature, clearing)
+                                     stature, clearing, stands, creek, brush)
     image *= (1 - (1 - TREE_SHADOW) * shadow * (1 - coverage))[..., None]
     image = image * (1 - coverage[..., None]) + canopy * coverage[..., None]
 
@@ -489,5 +614,11 @@ def bake(codes, elevation, moisture, tile_w: int, tile_h: int, seed: int = 0,
     grey = image.mean(axis=2, keepdims=True)
     image = image + (grey - image) * DESATURATE
     image = image + (np.asarray(HAZE, dtype=np.float32) - image) * HAZE_AMOUNT
+
+    # Crisp up fine edges (crowns, paths, ridges) so the picture stays sharp when zoomed in.
+    if SHARPEN > 0:
+        for c in range(3):
+            channel = image[..., c]
+            image[..., c] = channel + SHARPEN * (channel - box_blur(channel, 1, passes=1))
 
     return (np.clip(image, 0, 1) * 255).astype(np.uint8)

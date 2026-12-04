@@ -59,8 +59,8 @@ ZOOM_SMOOTHING = 0.09           # seconds; zoom glides to its new level instead 
 WHEEL_ZOOM_STEP = 1.25          # zoom factor per mouse-wheel notch
 BUTTON_ZOOM_STEP = 2.0          # zoom factor per click on + or -
 CAMERA_SETTLE = 0.15            # seconds the view must be still before the map is redrawn at full quality
-DETAIL_PIXELS = 2_000_000       # the map picture is painted this big (about), so zooming in stays sharp
-DETAIL_TILE_RANGE = (8, 40)     # pixels per tile in that picture, smallest and largest
+DETAIL_PIXELS = 3_000_000       # the map picture is painted this big (about), so zooming in stays sharp
+DETAIL_TILE_RANGE = (8, 48)     # pixels per tile in that picture, smallest and largest
 SEARCHED_DETAIL = 4             # pixels per tile the searched-area mask is drawn at before smoothing
 SEARCHED_SOFTNESS = 2           # blur radius in those pixels: rounds off the tile steps at the edge
 

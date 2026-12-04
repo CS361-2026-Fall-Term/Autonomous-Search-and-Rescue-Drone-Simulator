@@ -34,18 +34,20 @@ RIDGE_CELL = 0.16         # size of the ridges and peaks along a range
 HEIGHT_CURVE = 2.2        # above 1: lowlands stay gentle and only the mountains rise steeply
 
 # --- Water ---
-LAKE_SHARE = (0.04, 0.09) # share of the map under lakes (a random amount in this range)
-RIVER_TILES = 50          # a tile becomes river once this many tiles drain through it (on a 50 x 40 map;
+LAKE_SHARE = (0.025, 0.045) # share of the map under lakes (a random amount in this range)
+RIVER_TILES = 110         # a tile becomes river once this many tiles drain through it (on a 50 x 40 map;
                           # bigger maps need more, but less than in proportion, so they still get rivers)
 RIVER_MIN_TILES = 14      # ...and never fewer than this many tiles (small maps)
-WIDE_RIVER = 4.0          # a river carrying this many times the river amount is two tiles wide
+WIDE_RIVER = 6.0          # a river carrying this many times the river amount is two tiles wide
 VALLEY_DEPTH = 0.12       # how deep the biggest river cuts its valley (share of the height range)
 VALLEY_WIDTH = 2.2        # tiles: how far a valley spreads from its river
-LAKE_DEPTH = 0.02         # a dip this deep (share of the height range) becomes a mountain lake
+LAKE_DEPTH = 0.03         # a dip this deep (share of the height range) becomes a mountain lake
 LAKE_MIN_TILES = 4        # ...if it covers at least this many tiles
 
 # --- Forests ---
 FOREST_SHARE = 0.34       # roughly this share of open ground is forest
+FOREST_NEAR_WATER = 0.3   # how much forests favor wet ground by water (0: anywhere, 1: only along water)
+WOODLAND_CELL = 0.3       # size of the big woods that grow away from water, as a share of the map's shorter side
 WET_NEAR_WATER = 4.0      # tiles: ground this close to water is wetter (and greener)
 
 # --- Fields ---
@@ -60,8 +62,8 @@ TRAIL_SLOPE_COST = 60.0   # how much steep ground puts a trail off (it winds aro
 TRAIL_FOREST_COST = 0.8   # trails like forest a little (shade)
 TRAIL_RIVER_COST = 8.0    # crossing a river costs this much (a bridge or ford): trails cross rarely
 TRAIL_REUSE_COST = 0.25   # walking an existing trail is cheap, so trails join into a network
-TRAIL_WOBBLE = 0.8        # random cost noise so trails meander instead of running dead straight
-TRAIL_EDGE_COST = 4.0     # extra cost near the map edge, so trails head inland instead of hugging it
+TRAIL_WOBBLE = 1.4        # random cost noise so trails meander instead of running dead straight
+TRAIL_EDGE_COST = 6.0     # extra cost near the map edge, so trails head inland instead of hugging it
 
 NEIGHBORS = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)]
 
@@ -286,7 +288,7 @@ def _trails(rng, land, lake, river, forest, limit: float, water_level: float):
     cost = np.where(river, cost + TRAIL_RIVER_COST, cost)
     ys, xs = np.mgrid[0:h, 0:w]
     from_edge = np.minimum(np.minimum(ys, h - 1 - ys), np.minimum(xs, w - 1 - xs))
-    cost = cost + TRAIL_EDGE_COST * (from_edge < 2)
+    cost = cost + TRAIL_EDGE_COST * (from_edge < 3)
     cost = np.where(walkable, cost, np.inf)
 
     edge = np.zeros((h, w), dtype=bool)
@@ -431,9 +433,12 @@ def generate(width: int, height: int, seed: int, water_level: float, trail_limit
     patches = _fractal(rng, shape, 0.35 * side, octaves=3)
     moisture = np.clip(0.45 * near + 0.25 * (1 - land) + 0.45 * (patches - 0.2), 0, 1)
 
-    # 7. Forests where it's wet enough, thinning out up the mountains.
+    # 7. Forests: some along wet ground by water, most in big woods anywhere on the land
+    #    (woodland), with ragged edges (grain), thinning out up the mountains.
     grain = _fractal(rng, shape, 0.12 * side, octaves=2)
-    growth = moisture + 0.35 * grain - 0.9 * np.clip(land - 0.6, 0, 1)
+    woodland = _normalize(_fractal(rng, shape, WOODLAND_CELL * side, octaves=3))
+    growth = (FOREST_NEAR_WATER * moisture + (1 - FOREST_NEAR_WATER) * woodland
+              + 0.35 * grain - 0.9 * np.clip(land - 0.6, 0, 1))
     open_ground = ~water
     if open_ground.any():
         cutoff = np.quantile(growth[open_ground], 1 - forest_share)
