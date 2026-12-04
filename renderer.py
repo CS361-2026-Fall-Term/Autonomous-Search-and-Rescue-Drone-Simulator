@@ -29,6 +29,29 @@ GOOGLE_BLUE = (26, 115, 232)
 GOOGLE_RED = (234, 67, 53)
 GOOGLE_YELLOW = (251, 188, 4)
 WHITE = (255, 255, 255)
+COORD_STRIP = (0, 0, 0, 115)          # see-through black band along the map's edges, under the labels
+COORD_TEXT = (240, 242, 245)
+COORD_ON = (26, 115, 232)             # the coordinates button's icon while they're shown
+COORD_FONT = (9, 16)                  # smallest and largest label size (points): bigger as you zoom in
+COORD_FONT_PER_TILE = 0.55            # label size as a share of a tile, between those limits
+COORD_MIN_GAP = 6                     # points of space kept between neighbouring labels
+
+
+def column_label(x: int) -> str:
+    """Spreadsheet-style column name for tile column x: 0 -> A, 25 -> Z, 26 -> AA, 27 -> AB, ..."""
+    n, name = x + 1, ""
+    while n:
+        n, r = divmod(n - 1, 26)
+        name = chr(ord("A") + r) + name
+    return name
+
+
+def label_step(spacing: float, label_size: float) -> int:
+    """Label every n-th tile (1, 2, 5, 10, ...) so labels spaced `spacing` apart never overlap."""
+    for n in (1, 2, 5, 10, 20, 50, 100):
+        if n * spacing >= label_size:
+            return n
+    return 100
 FOV_COLOR = (66, 133, 244, 100)       # view cone, like the beam on Google Maps' location dot
 SELECT_COLOR = GOOGLE_BLUE            # area being dragged
 TARGET_COLOR = GOOGLE_RED             # current operator target
@@ -116,6 +139,9 @@ class Renderer:
         self.probability_map = None   # set by game.py once the last known position is picked
         self.p_max = None
         self.show_hidden_objects = False  # Debug button: show objects the drone hasn't found yet (off at start)
+        self.show_coords = True           # letters along the top, numbers down the side (G or the A1 button)
+        self._coord_fonts = {}            # label size -> font
+        self._coord_labels = {}           # (text, size) -> rendered label, kept between frames
         self.views = {name: name in VIEWS_ON_AT_START for name in VIEWS}
 
         self.hovered = None    # tile under the mouse, set in update()
@@ -206,6 +232,8 @@ class Renderer:
         self.zoom_in_rect = pygame.Rect(0, 0, round(40 * u), round(40 * u))
         self.zoom_in_rect.topright = (area.right - round(16 * u), area.top + round(16 * u))
         self.zoom_out_rect = self.zoom_in_rect.move(0, self.zoom_in_rect.height)
+        self.coords_rect = self.zoom_in_rect.move(0, 2 * self.zoom_in_rect.height + round(10 * u))
+        self.coords_button_font = make_font(round(12 * u), medium=True)
 
         self.line_w = max(1, round(self.ui_scale))
         self._icon_tile = None
@@ -323,6 +351,13 @@ class Renderer:
         if self.views[name] and name in EXCLUSIVE_VIEWS:
             self.views[EXCLUSIVE_VIEWS[name]] = False
 
+    def toggle_coords(self):
+        """Show or hide the coordinate labels along the map's edges."""
+        self.show_coords = not self.show_coords
+
+    def coords_button_at(self, pos: tuple) -> bool:
+        return self.coords_rect.collidepoint(pos)
+
     def toggle_debug(self):
         self.show_hidden_objects = not self.show_hidden_objects
 
@@ -394,7 +429,10 @@ class Renderer:
         if self.hovered is not None:
             pygame.draw.rect(self.screen, HOVER_COLOR, self.tile_rect(self.hovered), 1)
         self.screen.set_clip(None)
+        if self.show_coords:
+            self._draw_coordinates()
         self._draw_zoom_control()
+        self._draw_coords_button()
         self._draw_notice(sim)
 
         self.panel.draw(self.screen, None if lkp else sim.status(), self.fps, sim.paused,
@@ -582,6 +620,112 @@ class Renderer:
         card.blit(label, label.get_rect(center=card.get_rect().center))
         card.set_alpha(round(255 * min(1.0, left / 0.4)))   # fades over the last 0.4 s
         self.screen.blit(card, box)
+
+    def coord_font_size(self) -> int:
+        """Label size for the current tile size: small on a big map, growing as you zoom in."""
+        u = self.ui_scale
+        return round(max(COORD_FONT[0] * u, min(COORD_FONT[1] * u, COORD_FONT_PER_TILE * self.tile_w)))
+
+    def _coord_font(self, size: int) -> pygame.font.Font:
+        font = self._coord_fonts.get(size)
+        if font is None:
+            font = self._coord_fonts[size] = make_font(size, medium=True)
+        return font
+
+    def _coord_label(self, text: str, size: int) -> pygame.Surface:
+        label = self._coord_labels.get((text, size))
+        if label is None:
+            if len(self._coord_labels) > 2000:            # sizes change with zoom: don't keep them all
+                self._coord_labels.clear()
+            label = self._coord_labels[(text, size)] = self._coord_font(size).render(text, True, COORD_TEXT)
+        return label
+
+    def coordinate_bands(self) -> tuple:
+        """(top band, side band) rects: see-through strips along the top and left of the map in view."""
+        view, u = self.view_rect, self.ui_scale
+        font = self._coord_font(self.coord_font_size())
+        top_h = font.get_height() + round(6 * u)
+        side_w = font.size(str(self.map_height))[0] + round(10 * u)
+        top = pygame.Rect(view.left, view.top, view.width, top_h)
+        side = pygame.Rect(view.left, view.top + top_h, side_w, max(0, view.height - top_h))
+        return top, side
+
+    def coordinate_labels(self) -> tuple:
+        """
+        The coordinate labels in view, as (columns, rows): lists of (text, screen position along
+        the edge), each over the middle of its column or row. Every column or row is labelled
+        when there's room, else every 2nd, 5th, 10th, ... so the labels never overlap. Labels
+        that would land in the top-left corner, where the two bands meet, are left out.
+        """
+        view, t, u = self.view_rect, self.tile_w, self.ui_scale
+        font = self._coord_font(self.coord_font_size())
+        top, side = self.coordinate_bands()
+        gap = COORD_MIN_GAP * u
+        columns, rows = [], []
+        widest = font.size(column_label(self.map_width - 1))[0]
+        step = label_step(t, widest + gap)
+        first = max(0, math.floor((view.left - self.map_x_offset) / t))
+        last = min(self.map_width - 1, math.ceil((view.right - self.map_x_offset) / t))
+        for x in range(first - first % step, last + 1, step):
+            cx = round(self.map_x_offset + (x + 0.5) * t)
+            half = font.size(column_label(x))[0] / 2
+            if side.right + half <= cx and cx + half <= view.right:
+                columns.append((column_label(x), cx))
+        step = label_step(t, font.get_height() + gap / 2)
+        first = max(0, math.floor((view.top - self.map_y_offset) / t))
+        last = min(self.map_height - 1, math.ceil((view.bottom - self.map_y_offset) / t))
+        half = font.get_height() / 2
+        for y in range(first, last + 1):
+            if y and (y + 1) % step:                 # 1, then every step-th row: 5, 10, ... or 2, 4, ...
+                continue
+            cy = round(self.map_y_offset + (y + 0.5) * t)
+            if top.bottom + half <= cy and cy + half <= view.bottom:
+                rows.append((str(y + 1), cy))
+        return columns, rows
+
+    def _draw_coordinates(self):
+        """
+        Column letters along the top of the map and row numbers down its left side, on
+        see-through black bands at the edges of the view. The labels slide, spread out and
+        grow with the map when it's moved or zoomed (see coordinate_labels).
+        """
+        view, u = self.view_rect, self.ui_scale
+        if view.width <= 0 or view.height <= 0:
+            return
+        top, side = self.coordinate_bands()
+        for rect in (top, side):
+            if rect.width > 0 and rect.height > 0:
+                band = pygame.Surface(rect.size, pygame.SRCALPHA)
+                band.fill(COORD_STRIP)
+                self.screen.blit(band, rect)
+        size = self.coord_font_size()
+        tick, line = max(2, round(3 * u)), max(1, round(u))
+        columns, rows = self.coordinate_labels()
+        for text, cx in columns:
+            label = self._coord_label(text, size)
+            self.screen.blit(label, label.get_rect(center=(cx, top.centery)))
+            pygame.draw.line(self.screen, COORD_TEXT, (cx, top.bottom), (cx, top.bottom + tick - 1), line)
+        for text, cy in rows:
+            label = self._coord_label(text, size)
+            self.screen.blit(label, label.get_rect(center=(side.centerx, cy)))
+            pygame.draw.line(self.screen, COORD_TEXT, (side.right, cy), (side.right + tick - 1, cy), line)
+
+    def _draw_coords_button(self):
+        """White rounded button under the zoom buttons, marked "A1"; blue while coordinates show."""
+        u = self.ui_scale
+        box, radius = self.coords_rect, round(8 * u)
+        shade = pygame.Surface(box.size, pygame.SRCALPHA)
+        pygame.draw.rect(shade, (0, 0, 0, 60), shade.get_rect(), border_radius=radius)
+        self.screen.blit(shade, box.move(0, round(2 * u)).topleft)
+        pygame.draw.rect(self.screen, WHITE, box, border_radius=radius)
+        if box.collidepoint(self.mouse_pos):
+            pygame.draw.rect(self.screen, (241, 243, 244), box.inflate(-round(6 * u), -round(6 * u)),
+                             border_radius=round(6 * u))
+        color = COORD_ON if self.show_coords else (60, 64, 67)
+        text = self.coords_button_font.render("A1", True, color)
+        self.screen.blit(text, text.get_rect(center=box.center))
+        pygame.draw.rect(self.screen, (218, 220, 224), box, max(1, round(u)), border_radius=radius)    
+
 
     def _draw_zoom_control(self):
         """+ and - buttons stacked in one rounded white box, like Google Maps."""

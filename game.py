@@ -157,6 +157,8 @@ class Game:
                     self.renderer.toggle_view(VIEW_KEYS[event.key])
                 elif event.key == pygame.K_p:
                     self.sim.clear_targets()
+                elif event.key == pygame.K_g:
+                    self.renderer.toggle_coords()
                 elif event.key in ZOOM_IN_KEYS or event.key in ZOOM_OUT_KEYS:
                     self.zoom_key(event.key)
                     
@@ -217,6 +219,9 @@ class Game:
             button = r.zoom_button_at(event.pos)
             if button is not None:
                 r.zoom_by(BUTTON_ZOOM_STEP ** button)
+                return "handled"
+            if r.coords_button_at(event.pos):
+                r.toggle_coords()
                 return "handled"
             if r.view_rect.collidepoint(event.pos):
                 self._press, self._panning, self._last_drag = event.pos, False, event.pos
@@ -332,6 +337,8 @@ class Game:
                         self._sync_setup()
                     elif event.key in ZOOM_IN_KEYS or event.key in ZOOM_OUT_KEYS:
                         self.zoom_key(event.key)
+                    elif event.key == pygame.K_g:
+                        self.renderer.toggle_coords()
                     elif event.key == pygame.K_ESCAPE:
                         self.running = False
                         return
