@@ -11,6 +11,7 @@ def test_start_window_fits_the_map_exactly(monkeypatch):
     from renderer import Renderer
     from config import MAP_WIDTH, MAP_HEIGHT, SIDEBAR_WIDTH
     game = Game(seed=1)
+    game.ui_scale = 1.0   # test at 100% screen scaling, so it works on every laptop
     monkeypatch.setattr(pygame.display, "get_desktop_sizes", lambda: [(1920, 1080)])
     size = game.start_size()
     renderer = Renderer(pygame.Surface(size), MAP_WIDTH, MAP_HEIGHT, SIDEBAR_WIDTH)
@@ -18,7 +19,6 @@ def test_start_window_fits_the_map_exactly(monkeypatch):
     renderer.close()
     game.renderer.close()
     pygame.quit()
-
 
 def test_space_around_the_map_is_filled_not_left_as_bars():
     import pygame
