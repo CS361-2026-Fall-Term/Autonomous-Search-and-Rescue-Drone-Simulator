@@ -313,6 +313,8 @@ class Game:
                         continue
                 result = self.handle_map_mouse(event)
                 if isinstance(result, tuple):         # a click on the map (not a drag): the last known position
+                    if self.renderer._pending is not None:   # map still loading: ignore the click
+                        continue
                     if self._size_changed_at is not None:
                         self.apply_map_size(force=True)   # the new size isn't made yet: make it, then click again
                         continue
