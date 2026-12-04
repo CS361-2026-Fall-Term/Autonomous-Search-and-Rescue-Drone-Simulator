@@ -84,6 +84,8 @@ BUTTON_ZOOM_STEP = 2.0          # zoom factor per click on + or -
 CAMERA_SETTLE = 0.15            # seconds the view must be still before the map is redrawn at full quality
 DETAIL_PIXELS = 3_000_000       # the map picture is painted this big (about), so zooming in stays sharp
 DETAIL_TILE_RANGE = (8, 48)     # pixels per tile in that picture, smallest and largest
+PREVIEW_SHARE = 0.45            # a quick, smaller picture (this share of the detail per tile) shows first
+PREVIEW_FADE = 1.5              # seconds: the full-detail picture fades in over the preview
 SEARCHED_DETAIL = 4             # pixels per tile the searched-area mask is drawn at before smoothing
 SEARCHED_SOFTNESS = 2           # blur radius in those pixels: rounds off the tile steps at the edge
 
@@ -156,8 +158,11 @@ class Renderer:
         self._satellite_key = None
         self._backdrop = None         # whole window: panel, map, and any tint or contour layer
         self._backdrop_key = None
+        # One painter: a quick preview of each new map first, then the full-detail picture.
         self._painter = ThreadPoolExecutor(max_workers=1) if background_bake else None
-        self._pending = None          # (satellite key, future) while a map is being painted
+        self._pending = None          # (satellite key, preview future, full future) while nothing shows yet
+        self._refining = None         # (satellite key, full future) while the preview shows
+        self._fade = None             # (old map view, start time) while the full picture fades in
         self._composite = None        # whole map at full detail with its tint and contour layers
         self._composite_key = None
         self._static = None           # panel background and surround (they don't move with the map)
@@ -408,6 +413,15 @@ class Renderer:
 
     def draw(self, sim, selecting, select_end, lkp=False):
         self.screen.blit(self._get_backdrop(sim.terrain), (0, 0))
+        if self._fade is not None:                 # the preview fading out over the full picture
+            old, start = self._fade
+            done = (time.perf_counter() - start) / PREVIEW_FADE
+            if done >= 1:
+                self._fade = None
+            else:
+                eased = done * done * (3 - 2 * done)      # starts and ends gently, no sudden jump
+                old.set_alpha(round(255 * (1 - eased)))
+                self.screen.blit(old, self.view_rect, self.view_rect)
 
         self.screen.set_clip(self.view_rect)   # zoomed in, the map runs past the window: keep it off the panel
         if sim.mission:
@@ -454,6 +468,8 @@ class Renderer:
         screen: quickly while zooming or dragging, smoothly once the view is still.
         """
         satellite_key = (id(terrain), terrain.version, id(terrain.terrain), self.detail_tile)
+        if self._refining is not None:
+            self._finish_refining(satellite_key)
         if satellite_key != self._satellite_key and not self._paint_satellite(terrain, satellite_key):
             return self._placeholder_backdrop()
 
@@ -464,7 +480,8 @@ class Renderer:
                self.tile_w, quality)
         if key != self._backdrop_key:
             backdrop = static.copy()
-            self._blit_map_layer(backdrop, composite, self.detail_tile, smooth=quality == "smooth")
+            self._blit_map_layer(backdrop, composite, composite.get_width() / self.map_width,
+                                 smooth=quality == "smooth")
             backdrop.set_clip(self.map_area)   # zoomed in, the map's edge can be under the panel: don't draw it there
             pygame.draw.rect(backdrop, (0, 0, 0), self.map_rect.inflate(2, 2), 1)   # thin edge around the map
             backdrop.set_clip(None)
@@ -531,26 +548,64 @@ class Renderer:
 
     def _paint_satellite(self, terrain, key) -> bool:
         """
-        Make the satellite picture for key. Returns False if it is still being
-        painted on the worker thread (try again next frame).
+        Make the satellite picture for key. Returns False if nothing can be shown yet.
+        On the worker thread, a quick, smaller preview is painted first and shows as soon as
+        it's ready (in about a fifth of the time); the full-detail picture is painted next and
+        replaces it when that's done (see _finish_refining).
         """
         if self._painter is None:
-            result = paint_map(terrain.terrain, terrain.elevation, terrain.moisture,
-                               self.detail_tile, terrain.texture_seed,
-                               getattr(terrain, "tree_height", None) or None, getattr(terrain, "trails", None))
-        else:
-            if self._pending is None or self._pending[0] != key:
-                tree_height = getattr(terrain, "tree_height", None)
-                snapshot = (np.array(terrain.terrain), np.array(terrain.elevation),
-                            np.array(terrain.moisture), self.detail_tile, terrain.texture_seed,
-                            np.array(tree_height) if tree_height else None,
-                            [list(path) for path in getattr(terrain, "trails", None) or []])
-                self._pending = (key, self._painter.submit(paint_map, *snapshot))
-            if not self._pending[1].done():
-                return False
-            result = self._pending[1].result()
+            self._install_picture(paint_map(terrain.terrain, terrain.elevation, terrain.moisture,
+                                            self.detail_tile, terrain.texture_seed,
+                                            getattr(terrain, "tree_height", None) or None,
+                                            getattr(terrain, "trails", None)), key)
+            return True
+        if self._pending is None or self._pending[0] != key:
+            self._cancel_painting()
+            tree_height = getattr(terrain, "tree_height", None)
+            grids = (np.array(terrain.terrain), np.array(terrain.elevation), np.array(terrain.moisture))
+            extras = (terrain.texture_seed, np.array(tree_height) if tree_height else None,
+                      [list(path) for path in getattr(terrain, "trails", None) or []])
+            preview_tile = max(DETAIL_TILE_RANGE[0], round(self.detail_tile * PREVIEW_SHARE))
+            preview = (self._painter.submit(paint_map, *grids, preview_tile, *extras)
+                       if preview_tile < self.detail_tile else None)
+            full = self._painter.submit(paint_map, *grids, self.detail_tile, *extras)
+            self._pending = (key, preview, full)
+        _, preview, full = self._pending
+        if full.done():
             self._pending = None
+            self._install_picture(full.result(), key)
+            return True
+        if preview is not None and preview.done():
+            self._pending = None
+            self._refining = (key, full)
+            self._install_picture(preview.result(), key)
+            return True
+        return False
 
+    def _finish_refining(self, key):
+        """Swap the full-detail picture in for the preview once it's painted (or drop it if the map changed)."""
+        refining_key, full = self._refining
+        if refining_key != key:
+            full.cancel()
+            self._refining = None
+        elif full.done():
+            self._refining = None
+            if self._backdrop is not None:
+                self._fade = (self._backdrop.copy(), time.perf_counter())
+            self._install_picture(full.result(), key)
+
+    def _cancel_painting(self):
+        """Stop waiting for pictures of a map that's been replaced (a job already running still finishes)."""
+        jobs = list(self._pending[1:]) if self._pending else []
+        if self._refining:
+            jobs.append(self._refining[1])
+        for job in jobs:
+            if job is not None:
+                job.cancel()
+        self._pending = self._refining = None
+
+    def _install_picture(self, result, key):
+        """Use a painted (rgb, contour alpha) picture as the map, and redraw everything made from it."""
         rgb, alpha = result
         self._satellite = pygame.surfarray.make_surface(rgb.swapaxes(0, 1)).convert()
         self._contours = pygame.Surface(self._satellite.get_size(), pygame.SRCALPHA)
@@ -560,7 +615,6 @@ class Renderer:
         self._composite_key = None
         self._static_key = None
         self._backdrop_key = None
-        return True
 
     def _placeholder_backdrop(self) -> pygame.Surface:
         """Shown while a new map is being painted: the panel and "Loading map…"."""
@@ -802,7 +856,8 @@ class Renderer:
                     (self.map_width * d, self.map_height * d))
             picture = small
             self._searched_cache = (key, picture)
-        self._blit_map_layer(self.screen, picture, SEARCHED_DETAIL, smooth=not self.camera_moving)
+            self._blit_map_layer(backdrop, composite, composite.get_width() / self.map_width,
+                                 smooth=quality == "smooth")
 
     def _fill_tiles(self, cells, color: tuple, outline: bool = True):
         """Shade tiles with a see-through color, optionally with a solid edge."""

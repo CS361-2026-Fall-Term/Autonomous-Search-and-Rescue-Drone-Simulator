@@ -72,6 +72,7 @@ CROWN_SPACING = 3.2     # pixels between neighboring tree crowns
 CROWN_SIZE = (0.55, 0.95)   # crown radius range, as a share of CROWN_SPACING
 CROWN_RELIEF = 1.4      # how strongly each crown is lit on one side and shaded on the other
 FOREST_DENSITY = 0.92   # chance of a crown in each cell deep inside a forest
+MIN_CROWN_SPACING = 1.0 # pixels: smaller crowns, tufts or stones than this aren't drawn (too small to see)
 TALL_CROWNS = 0.6       # the tallest trees' crowns are this much wider than the shortest (0: all alike)
 MEADOW_TREES = 0.05     # chance of a lone tree in each cell on the wettest meadows
 TREE_SHADOW = 0.55      # ground brightness in a tree's shadow
@@ -197,6 +198,19 @@ def fractal_noise(shape: tuple, cells: tuple, rng) -> np.ndarray:
         weight += amplitude
     return total / weight
 
+def wide_blur(a: np.ndarray, radius: int) -> np.ndarray:
+    """
+    Same look as box_blur for a wide blur, but much quicker: blur a smaller copy, then
+    enlarge it smoothly. Small blurs fall back to box_blur.
+    """
+    step = radius // 4
+    if step < 2:
+        return box_blur(a, radius)
+    rows, cols = a.shape
+    small = box_blur(a[step // 2::step, step // 2::step], max(1, round(radius / step)))
+    row_coords = (np.arange(rows) + 0.5) / step - 0.5
+    col_coords = (np.arange(cols) + 0.5) / step - 0.5
+    return upsample(small, row_coords, col_coords).astype(np.float32)
 
 def box_blur(a: np.ndarray, radius: int, passes: int = 2) -> np.ndarray:
     """Blur a 2D array with a (2*radius+1)-wide box, `passes` times (close to a Gaussian)."""
@@ -339,7 +353,7 @@ def terrain_height(elevation, tile_w: int, tile_h: int) -> np.ndarray:
     elevation = np.asarray(elevation, dtype=np.float32)
     rows, cols = elevation.shape
     height = upsample(elevation, pixel_coords(rows, tile_h), pixel_coords(cols, tile_w))
-    return box_blur(height, int(HEIGHT_BLUR * tile_w))
+    return wide_blur(height, int(HEIGHT_BLUR * tile_w))
 
 
 def lit_from_north_west(dx: np.ndarray, dy: np.ndarray) -> np.ndarray:
@@ -366,7 +380,7 @@ def hillshade(height: np.ndarray, px_scale: float = 1.0) -> np.ndarray:
 def occlusion(height: np.ndarray, spread_px: int) -> np.ndarray:
     """Brightness multiplier: below 1 in hollows and valleys, above 1 on ridges."""
     span = config.MAX_ELEVATION - config.MIN_ELEVATION
-    relative = (height - box_blur(height, spread_px)) / (span * 0.1)
+    relative = (height - wide_blur(height, spread_px)) / (span * 0.1)
     return 1 + OCCLUSION * np.tanh(relative)
 
 
@@ -454,6 +468,9 @@ def crown_heights(density: np.ndarray, rng, px_scale: float = 1.0, size=None, ti
     """
     rows, cols = density.shape
     s = CROWN_SPACING * px_scale
+    if s < MIN_CROWN_SPACING or not density.any():   # too small to see at this size, or nothing to draw
+        empty = np.zeros((rows, cols), dtype=np.float32)
+        return (empty, empty.copy()) if tints else empty
     cell_rows, cell_cols = int(rows / s) + 2, int(cols / s) + 2
     spot_y = (np.arange(cell_rows)[:, None] + rng.random((cell_rows, cell_cols))) * s
     spot_x = (np.arange(cell_cols)[None, :] + rng.random((cell_rows, cell_cols))) * s
@@ -467,20 +484,32 @@ def crown_heights(density: np.ndarray, rng, px_scale: float = 1.0, size=None, ti
     crowns = np.stack([spot_y, spot_x, np.where(present, 1 / radius ** 2, 1e9),
                        rng.random((cell_rows, cell_cols))]).astype(np.float32)
 
-    py = np.arange(rows, dtype=np.float32)[:, None] + 0.5
-    px = np.arange(cols, dtype=np.float32)[None, :] + 0.5
-    cy = (py[:, 0] // s).astype(int)
-    cx = (px[0] // s).astype(int)
     height = np.zeros((rows, cols), dtype=np.float32)
     tint = np.zeros((rows, cols), dtype=np.float32)
-    for dy in (-1, 0, 1):                       # a crown can reach into neighboring cells
-        by_row = np.take(crowns, np.clip(cy + dy, 0, cell_rows - 1), axis=1)
-        for dx in (-1, 0, 1):
-            sy, sx, inv_r2, shade = np.take(by_row, np.clip(cx + dx, 0, cell_cols - 1), axis=2)
-            dome = 1 - ((py - sy) ** 2 + (px - sx) ** 2) * inv_r2
-            if tints:
-                tint = np.where(dome > height, shade, tint)   # the crown on top gives its tint
-            np.maximum(height, dome, out=height)
+    # Work band by band, and only over the stretch of each band where something grows
+    # (crowns reach up to 2 cells, so a margin of that much is kept around it).
+    band, reach = max(32, int(8 * s)), int(2 * s) + 2
+    for r0 in range(0, rows, band):
+        r1 = min(rows, r0 + band)
+        near = density[max(0, r0 - reach):min(rows, r1 + reach)]
+        filled = np.flatnonzero(near.any(axis=0))
+        if not len(filled):
+            continue
+        c0, c1 = max(0, filled[0] - reach), min(cols, filled[-1] + reach + 1)
+        py = np.arange(r0, r1, dtype=np.float32)[:, None] + 0.5
+        px = np.arange(c0, c1, dtype=np.float32)[None, :] + 0.5
+        cy = (py[:, 0] // s).astype(int)
+        cx = (px[0] // s).astype(int)
+        h = height[r0:r1, c0:c1]
+        tn = tint[r0:r1, c0:c1]
+        for dy in (-1, 0, 1):                   # a crown can reach into neighboring cells
+            by_row = np.take(crowns, np.clip(cy + dy, 0, cell_rows - 1), axis=1)
+            for dx in (-1, 0, 1):
+                sy, sx, inv_r2, shade = np.take(by_row, np.clip(cx + dx, 0, cell_cols - 1), axis=2)
+                dome = 1 - ((py - sy) ** 2 + (px - sx) ** 2) * inv_r2
+                if tints:
+                    np.copyto(tn, shade, where=dome > h)   # the crown on top gives its tint
+                np.maximum(h, dome, out=h)
     height = np.sqrt(height)
     return (height, tint) if tints else height
 
@@ -578,11 +607,11 @@ def bake(codes, elevation, moisture, tile_w: int, tile_h: int, seed: int = 0,
     hue = fractal_noise(shape, cells(12, 6), rng)             # meadow color shifts
     # Mountains get their own relief, finer than a tile: sharp crests and deep gullies, so
     # peaks stay crisp up close instead of being smooth, tile-sized bumps.
-    mountain = box_blur(smoothstep(0.15, 0.7, weights[ROCK_C] + weights[SNOW_C]), max(1, tile_w // 3))
+    mountain = wide_blur(smoothstep(0.15, 0.7, weights[ROCK_C] + weights[SNOW_C]), max(1, tile_w // 3))
     if mountain.any():
         height = height + MOUNTAIN_RELIEF * mountain * (crests(shape, k, rng) - 0.5)
         e = (height - low) / (high - low)
-    near_water = box_blur(weights[WATER_C], tile_w // 2)
+    near_water = wide_blur(weights[WATER_C], tile_w // 2)
 
     # Ground color of each cover.
     water = mix(DEEP_WATER, SHALLOW_WATER, np.maximum((e / WATER_LEVEL) ** 2, 1 - weights[WATER_C]) + 0.15 * patches)
@@ -681,13 +710,13 @@ def bake(codes, elevation, moisture, tile_w: int, tile_h: int, seed: int = 0,
                            row_coords, col_coords)
     # Stands of darker and lighter trees, and patches of brush in the open (more by forests).
     stands = fractal_noise(shape, cells(48, 20, 8), rng)
-    brush_noise = fractal_noise(shape, cells(40, 16), rng) + 0.2 * box_blur(weights[FOREST_C], tile_w)
+    brush_noise = fractal_noise(shape, cells(40, 16), rng) + 0.2 * wide_blur(weights[FOREST_C], tile_w)
     grassy = weights[GRASS_C] > 0.5
     brush = None
     if grassy.any() and BRUSH_SHARE > 0:
         cutoff = np.quantile(brush_noise[grassy], 1 - BRUSH_SHARE)
         brush = smoothstep(cutoff - 0.08, cutoff + 0.08, brush_noise)
-    creek = smoothstep(0.02, 0.4, box_blur(weights[WATER_C], tile_w))
+    creek = smoothstep(0.02, 0.4, wide_blur(weights[WATER_C], tile_w))
     coverage, canopy, shadow = trees(weights[FOREST_C], weights[GRASS_C], m, patches, rng, k,
                                      stature, clearing, stands, creek, brush)
     image *= (1 - (1 - TREE_SHADOW) * shadow * (1 - coverage))[..., None]
