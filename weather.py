@@ -48,11 +48,13 @@ SPLASH_LIFE = 0.28                 # seconds
 SPLASH_SIZE = 7                    # points across when fully spread, zoomed all the way in
 
 # --- Fog ---
-FOG_HAZE = (226, 230, 234, 78)     # even haze over everything
-# Banks of fog: (size of the pattern in tiles, drift in tiles per second (x, y), thickest alpha)
-FOG_BANKS = ((23.0, (0.30, 0.10), 170), (13.7, (-0.18, 0.14), 110))
-FOG_TEXTURE = 384                  # pixels: the fog pattern is made once at this size, then scaled
-FOG_MAX_PX = 2400                  # the pattern stops growing past this many points when zoomed in
+FOG_COLOR = (234, 237, 241)
+FOG_HAZE = 0.30                    # even haze over everything (0 none, 1 solid)
+# Banks of fog: (size of the pattern in tiles, drift in tiles per second (x, y), thickest)
+FOG_BANKS = ((23.0, (0.30, 0.10), 0.67), (13.7, (-0.18, 0.14), 0.43))
+FOG_TEXTURE = 256                  # pixels: each bank's repeating pattern is made once at this size
+FOG_STEP = 6                       # screen points between fog samples (smoothed in between)
+FOG_ZOOMED_IN = 0.3                # share of the fog left at the closest zoom, so the map shows through
 
 # --- Night ---
 NIGHT_DARK = (8, 14, 38, 178)      # dark blue laid over the map
@@ -79,6 +81,22 @@ def tileable_noise(size: int, cells: tuple, rng) -> np.ndarray:
         weight += amp
     return total / weight
 
+def sample_repeating(pattern: np.ndarray, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
+    """
+    Smoothly blended values of a repeating square pattern at fractional pixel positions:
+    xs along the columns, ys down the rows. Returns an array of shape (len(ys), len(xs)).
+    """
+    n = pattern.shape[0]
+    x0 = np.floor(xs).astype(int)
+    y0 = np.floor(ys).astype(int)
+    fx = (xs - x0).astype(np.float32)[None, :]
+    fy = (ys - y0).astype(np.float32)[:, None]
+    x0, x1 = x0 % n, (x0 + 1) % n
+    y0, y1 = y0 % n, (y0 + 1) % n
+    top, bottom = pattern[y0], pattern[y1]
+    top = top[:, x0] * (1 - fx) + top[:, x1] * fx
+    bottom = bottom[:, x0] * (1 - fx) + bottom[:, x1] * fx
+    return top * (1 - fy) + bottom * fy
 
 def light_sprite(radius: int, lit: int, dark: int) -> pygame.Surface:
     """
@@ -107,8 +125,8 @@ class WeatherLayer:
         self._splashes = []       # [x, y, age]
         self._drop_area = None
         self._rain_layer = None   # see-through layer the streaks are drawn on
-        self._fog_base = None     # fog patterns, one per bank, at FOG_TEXTURE pixels
-        self._fog_scaled = {}     # (bank, size) -> scaled pattern
+        self._fog_base = None     # fog thickness patterns, one per bank, at FOG_TEXTURE pixels
+        self._fog_small = None    # fog worked out at FOG_STEP points, before smoothing up
         self._lights = {}         # (radius, lit) -> light sprite
         self._overlay = None      # reusable full-view surface
 
@@ -134,17 +152,18 @@ class WeatherLayer:
             screen.fill(RAIN_TINT, view, special_flags=pygame.BLEND_RGB_MULT)
             near = RAIN_LENGTH_ZOOMED_OUT + (1 - RAIN_LENGTH_ZOOMED_OUT) * zoom_share(renderer)
             self._draw_splashes(screen, view, dt, renderer.ui_scale * near)
-        elif weather == "FOG":
-            self._draw_fog(screen, renderer, view)
         elif weather == "NIGHT":
             self._draw_night(screen, renderer, sim, view)
 
     def draw_air(self, screen, renderer, weather: str):
-        """Weather in the air, drawn over everything on the map (falling rain)."""
+        """Weather in the air, drawn over everything on the map: falling rain, and fog (the drone flies under it)."""
         view = renderer.view_rect
-        if weather != "RAIN" or view.width <= 0 or view.height <= 0:
+        if view.width <= 0 or view.height <= 0:
             return
-        self._draw_rain(screen, renderer, view)
+        if weather == "RAIN":
+            self._draw_rain(screen, renderer, view)
+        elif weather == "FOG":
+            self._draw_fog(screen, renderer, view)
 
     # --- Rain ---
 
@@ -204,43 +223,46 @@ class WeatherLayer:
 
     # --- Fog ---
 
-    def _draw_fog(self, screen, renderer, view):
-        screen.blit(self._view_overlay(view, FOG_HAZE), view)
+    def _fog_patterns(self) -> list:
+        """Each bank's repeating pattern of fog thickness (0 to 1), made once."""
         if self._fog_base is None:
             rng = np.random.default_rng(11)
             self._fog_base = []
-            for _, _, alpha in FOG_BANKS:
+            for _ in FOG_BANKS:
                 noise = tileable_noise(FOG_TEXTURE, (2, 4, 8, 16, 32), rng)
-                patch = pygame.Surface((FOG_TEXTURE, FOG_TEXTURE), pygame.SRCALPHA)
-                patch.fill((236, 239, 242, 255))
                 lo, hi = np.quantile(noise, (0.35, 0.92))          # about a third of the sky stays clear
                 thick = np.clip((noise - lo) / (hi - lo), 0, 1)
-                thick = thick * thick * (3 - 2 * thick)
-                pygame.surfarray.pixels_alpha(patch)[:] = (thick * alpha).astype(np.uint8).T
-                self._fog_base.append(patch)
+                self._fog_base.append((thick * thick * (3 - 2 * thick)).astype(np.float32))
+        return self._fog_base
+
+    def _draw_fog(self, screen, renderer, view):
+        """
+        Haze and drifting banks of fog over the map and the drone. The fog is worked out at
+        points FOG_STEP apart from exact map positions, so it stays fixed to the map and moves
+        smoothly while zooming and panning. Zoomed in it thins out (FOG_ZOOMED_IN).
+        """
+        cols, rows = view.width // FOG_STEP + 2, view.height // FOG_STEP + 2
+        tile = renderer.tile_w
+        # Map position (in tiles) of each sample point.
+        xs = (view.left + np.arange(cols) * FOG_STEP - renderer.map_x_offset) / tile
+        ys = (view.top + np.arange(rows) * FOG_STEP - renderer.map_y_offset) / renderer.tile_h
+        clear = np.full((rows, cols), 1 - FOG_HAZE, dtype=np.float32)
+        for pattern, (tiles, (drift_x, drift_y), thickest) in zip(self._fog_patterns(), FOG_BANKS):
+            scale = FOG_TEXTURE / tiles                                # pattern pixels per tile
+            px = (xs - drift_x * self._t) * scale
+            py = (ys - drift_y * self._t) * scale
+            clear *= 1 - thickest * sample_repeating(pattern, px, py)
+        strength = 1 - (1 - FOG_ZOOMED_IN) * zoom_share(renderer)
+        alpha = ((1 - clear) * strength * 255).astype(np.uint8)
+
+        if self._fog_small is None or self._fog_small.get_size() != (cols, rows):
+            self._fog_small = pygame.Surface((cols, rows), pygame.SRCALPHA)
+            self._fog_small.fill(FOG_COLOR + (0,))
+        pygame.surfarray.pixels_alpha(self._fog_small)[:] = alpha.T
+        fog = pygame.transform.smoothscale(self._fog_small, (cols * FOG_STEP, rows * FOG_STEP))
         clip = screen.get_clip()
         screen.set_clip(view)
-        t = renderer.tile_w
-        for i, (tiles, (drift_x, drift_y), _) in enumerate(FOG_BANKS):
-            size = int(min(FOG_MAX_PX * renderer.ui_scale, max(64, tiles * t)))
-            size = max(64, round(size / 16) * 16)          # fewer rescales while zooming
-            key = (i, size)
-            patch = self._fog_scaled.get(key)
-            if patch is None:
-                if len(self._fog_scaled) > 24:
-                    self._fog_scaled.clear()
-                patch = self._fog_scaled[key] = pygame.transform.smoothscale(self._fog_base[i], (size, size))
-            # Anchored to the map (it pans with it), drifting with the wind.
-            anchor_x = renderer.map_x_offset + drift_x * self._t * t
-            anchor_y = renderer.map_y_offset + drift_y * self._t * t
-            x0 = view.left - (view.left - anchor_x) % size
-            y = view.top - (view.top - anchor_y) % size
-            while y < view.bottom:
-                x = x0
-                while x < view.right:
-                    screen.blit(patch, (round(x), round(y)))
-                    x += size
-                y += size
+        screen.blit(fog, view.topleft)
         screen.set_clip(clip)
 
     def _view_overlay(self, view, color) -> pygame.Surface:

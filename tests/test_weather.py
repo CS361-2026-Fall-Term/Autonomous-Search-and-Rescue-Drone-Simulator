@@ -130,3 +130,39 @@ def test_each_weather_draws_and_changes_the_map(weather):
     finally:
         r.close()
         pygame.quit()
+
+
+
+def test_fog_stays_fixed_to_the_map_when_panning():
+    import pygame
+    from weather import WeatherLayer
+    pygame.init()
+
+    class View:                                   # just what the fog needs from the renderer
+        def __init__(self, offset_x):
+            self.view_rect = pygame.Rect(0, 0, 240, 120)
+            self.tile_w = self.tile_h = 12.0
+            self.map_x_offset, self.map_y_offset = offset_x, 0.0
+            self.zoom, self.ui_scale = 1.0, 1.0
+
+    def fog(offset_x):
+        layer = WeatherLayer()
+        layer._t = 5.0
+        surface = pygame.Surface((240, 120), pygame.SRCALPHA)
+        layer._draw_fog(surface, View(offset_x), surface.get_rect())
+        return pygame.surfarray.array_alpha(surface).astype(int)
+
+    still, panned = fog(0.0), fog(-36.0)         # the map dragged 3 tiles to the left
+    # Away from the edges, the fog moved with the map: no jumping or swimming.
+    moved = np.abs(panned[20:180, 10:110] - still[56:216, 10:110])
+    assert moved.mean() < 2 and moved.max() <= 12                  # out of 255: only smoothing differences
+
+
+def test_fog_thins_out_zoomed_in():
+    import pygame
+    from weather import FOG_ZOOMED_IN, zoom_share
+
+    class Zoomed:
+        zoom = 3.0
+    assert zoom_share(Zoomed()) == 1.0
+    assert FOG_ZOOMED_IN < 0.5

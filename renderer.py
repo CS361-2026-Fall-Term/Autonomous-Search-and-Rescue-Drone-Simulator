@@ -443,7 +443,7 @@ class Renderer:
         self.weather_layer.draw_ground(self.screen, self, sim, weather)   # under the drone
         if sim.mission:
             self._draw_drone(sim)
-        self.weather_layer.draw_air(self.screen, self, weather)           # rain falls over it
+        self.weather_layer.draw_air(self.screen, self, weather)           # rain and fog over it
 
         self._draw_select(selecting, select_end)
         if self.hovered is not None:
