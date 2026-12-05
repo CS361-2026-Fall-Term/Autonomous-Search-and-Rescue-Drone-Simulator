@@ -167,6 +167,7 @@ class Renderer:
         self._fade = None             # (old map view, start time) while the full picture fades in
         self.weather_layer = WeatherLayer()   # rain, fog or night drawn over the map
         self.map_shown = False                # False while "Loading map…" shows: no weather until the map is there
+        self.map_shown = False                # False while "Loading map…" shows: no weather until the map is there
         self._composite = None        # whole map at full detail with its tint and contour layers
         self._composite_key = None
         self._static = None           # panel background and surround (they don't move with the map)

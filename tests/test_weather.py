@@ -250,3 +250,24 @@ def test_no_weather_until_the_map_shows():
     finally:
         r.close()
         pygame.quit()
+
+
+
+def test_no_weather_until_the_map_shows():
+    import pygame
+    from renderer import Renderer
+    from simulation import Simulation
+    pygame.init()
+    screen = pygame.display.set_mode((1000, 700))
+    r = Renderer(screen, 30, 24, 250)
+    sim = Simulation(30, 24, seed=4, log=lambda *_: None)
+    sim.set_weather("NIGHT")
+    try:
+        r._paint_satellite = lambda *_: False                    # the map picture isn't painted yet
+        r.draw(sim, None, None, lkp=True)                        # so "Loading map…" shows
+        assert not r.map_shown
+        loading = pygame.surfarray.array3d(screen.subsurface(r.view_rect)).astype(int)
+        assert loading.mean() > 20                               # not darkened by night
+    finally:
+        r.close()
+        pygame.quit()
