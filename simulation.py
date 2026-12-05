@@ -100,6 +100,7 @@ class Simulation:
         """
         self.rng = random.Random(seed)
         self.landscape = dict(landscape or {})
+        self.weather = "CLEAR"       # CLEAR, RAIN, FOG or NIGHT: chosen on the setup screen, W changes it
         self.terrain = TerrainMap(width, height, seed=self.rng.randrange(2**32), **self.landscape)
         self.start = start
         self.terrain.open_start(start)   # now, so the map doesn't change (and redraw) after the LKP click
@@ -360,6 +361,12 @@ class Simulation:
         self.targets = tiles[1:] + interrupted + earlier
         self.current_target = tiles[0]
         self.send_drone(self.current_target)
+
+    def set_weather(self, weather: str):
+        """Change the weather (also during a mission: the drone sees as well as the weather lets it)."""
+        self.weather = weather
+        if self.mission is not None and hasattr(self.mission, "set_weather"):
+            self.mission.set_weather(weather)
 
     def _reachable_tiles(self) -> set:
         """Tiles the drone can fly to from where it is (worked out again only when the map changes)."""

@@ -29,6 +29,7 @@ from renderer import Renderer, IMAGE_DIR, WHEEL_ZOOM_STEP, BUTTON_ZOOM_STEP
 from resources import resource_path
 from sidebar import MIN_HEIGHT
 from simulation import Simulation
+from weather import next_weather
 
 # Number keys that switch map layers on and off (see Renderer.views).
 DRAG_THRESHOLD = 6      # pixels the mouse must move with the button down before a click becomes a drag
@@ -159,6 +160,8 @@ class Game:
                     self.sim.clear_targets()
                 elif event.key == pygame.K_g:
                     self.renderer.toggle_coords()
+                elif event.key == pygame.K_w:
+                    self.sim.set_weather(next_weather(self.sim.weather))
                 elif event.key in ZOOM_IN_KEYS or event.key in ZOOM_OUT_KEYS:
                     self.zoom_key(event.key)
                     
@@ -265,6 +268,7 @@ class Game:
         self.sim = Simulation(width, height, landscape=landscape)
         self.sim.requested_size = (width, height)
         self.sim.requested_landscape = landscape
+        self.sim.weather = self.renderer.panel.weather
         self.sim.person_type, self.sim.elapsed_minutes = person_type, elapsed
         self.sim.setup_elapsed_hours = elapsed / 60.0
         self.renderer.probability_map = None
@@ -289,6 +293,7 @@ class Game:
         if tuple(panel.map_size) != tuple(self.sim.requested_size):
             self.sim.requested_size = tuple(panel.map_size)
             self._size_changed_at = time.perf_counter()
+        self.sim.weather = panel.weather
         if panel.landscape != getattr(self.sim, "requested_landscape", None):
             self.sim.requested_landscape = dict(panel.landscape)
             self._size_changed_at = time.perf_counter()
@@ -339,6 +344,9 @@ class Game:
                         self.zoom_key(event.key)
                     elif event.key == pygame.K_g:
                         self.renderer.toggle_coords()
+                    elif event.key == pygame.K_w:
+                        self.renderer.panel.weather = next_weather(self.renderer.panel.weather)
+                        self._sync_setup()
                     elif event.key == pygame.K_ESCAPE:
                         self.running = False
                         return

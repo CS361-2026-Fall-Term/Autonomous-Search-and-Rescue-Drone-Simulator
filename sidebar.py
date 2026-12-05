@@ -37,6 +37,7 @@ MIN_HEIGHT = 728               # points: the panel's controls need this much hei
 
 # Landscape choices on the setup screen (shown where the map layers go once the mission starts).
 COVER_OPTIONS = [("FOREST", "Forest"), ("MIXED", "Mixed"), ("PLAINS", "Plains")]
+WEATHER_OPTIONS = [("CLEAR", "Clear"), ("RAIN", "Rain"), ("FOG", "Fog"), ("NIGHT", "Night")]
 LANDSCAPE_SWITCHES = [("fields", "Dirt and Mud"), ("trails", "Hiking trails")]
 
 LAYERS = [                     # (view name, key, label), in key order
@@ -176,6 +177,13 @@ class Sidebar:
         self.cover_rect = pygame.Rect(pad, px(504), segment_w * len(COVER_OPTIONS), px(32))
         self.landscape_switch_rects = {key: pygame.Rect(0, px(544) + i * row_h, width, row_h)
                                        for i, (key, _) in enumerate(LANDSCAPE_SWITCHES)}
+        # Weather: four buttons under the switches. It doesn't make a new map, and W changes it any time.
+        self.weather = "CLEAR"
+        self.weather_caption_y = px(604)
+        segment_w4 = inner // len(WEATHER_OPTIONS)
+        self.weather_rects = {key: pygame.Rect(pad + i * segment_w4, px(622), segment_w4, px(30))
+                              for i, (key, _) in enumerate(WEATHER_OPTIONS)}
+        self.weather_rect = pygame.Rect(pad, px(622), segment_w4 * len(WEATHER_OPTIONS), px(30))
         self.landscape_area = pygame.Rect(0, self.layers_title_y - px(6), width,
                                           layers_bottom + px(6) - (self.layers_title_y - px(6)))
 
@@ -267,6 +275,10 @@ class Sidebar:
         for key, rect in self.cover_rects.items():
             if rect.collidepoint(pos):
                 self.landscape["cover"] = key
+                return True
+        for key, rect in self.weather_rects.items():
+            if rect.collidepoint(pos):
+                self.weather = key
                 return True
         for key, rect in self.landscape_switch_rects.items():
             if rect.collidepoint(pos):
@@ -453,12 +465,14 @@ class Sidebar:
     def draw(self, surface: pygame.Surface, status, fps: float, paused: bool,
              show_hidden: bool, views: dict, mouse_pos: tuple, waiting_for_lkp: bool,person: str = None, elapsed_hours=None,
              mission_summary: dict = None, setup_person_type: str = None, elapsed_minutes: int = None,
-             setup_map_size: tuple = None, setup_landscape: dict = None):
+             setup_map_size: tuple = None, setup_landscape: dict = None, setup_weather: str = None):
         self._mouse = mouse_pos
         if setup_map_size is not None:
             self.map_size = tuple(setup_map_size)
         if setup_landscape is not None:
             self.landscape = dict(setup_landscape)
+        if setup_weather is not None:
+            self.weather = setup_weather
         if setup_person_type is not None:
             self.selected_person_type = setup_person_type
         if elapsed_minutes is not None:
@@ -691,32 +705,15 @@ class Sidebar:
             pygame.draw.rect(surface, DIVIDER, menu, width=max(1, px(1)), border_radius=radius)
 
     def _draw_landscape(self, surface):
-        """Setup screen: land cover (Forest / Mixed / Plains) and switches for mud fields and trails."""
+        """Setup screen: land cover (Forest / Mixed / Plains), switches for mud fields and trails, and weather."""
         px, pad, mouse = self.px, self.pad, self._mouse
         pygame.draw.rect(surface, SURFACE, self.landscape_area)   # covers the map layers list
         surface.blit(self.text("Landscape", self.section_font, TEXT), (pad, self.layers_title_y))
         surface.blit(self.text("Land cover", self.small_font, SECONDARY), (pad, self.cover_caption_y))
 
-        # Segmented buttons: the chosen one is filled blue-tonal with a check, like a Material chip row.
-        radius = px(6)
-        pygame.draw.rect(surface, SURFACE, self.cover_rect, border_radius=radius)
-        for i, (key, label) in enumerate(COVER_OPTIONS):
-            rect = self.cover_rects[key]
-            chosen = self.landscape["cover"] == key
-            hover = rect.collidepoint(mouse)
-            corners = {"border_top_left_radius": radius if i == 0 else 0,
-                       "border_bottom_left_radius": radius if i == 0 else 0,
-                       "border_top_right_radius": radius if i == len(COVER_OPTIONS) - 1 else 0,
-                       "border_bottom_right_radius": radius if i == len(COVER_OPTIONS) - 1 else 0}
-            if chosen or hover:
-                fill = (BLUE_TONAL_HOVER if hover else BLUE_TONAL) if chosen else HOVER
-                pygame.draw.rect(surface, fill, rect, **corners)
-            font = self.section_font if chosen else self.body_font
-            text = self.text(label, font, BLUE if chosen else TEXT)
-            surface.blit(text, text.get_rect(center=rect.center))
-            if i:
-                pygame.draw.line(surface, DIVIDER, (rect.left, rect.top), (rect.left, rect.bottom - 1))
-        pygame.draw.rect(surface, DIVIDER, self.cover_rect, width=max(1, px(1)), border_radius=radius)
+        self._segments(surface, COVER_OPTIONS, self.cover_rects, self.cover_rect, self.landscape["cover"])
+        surface.blit(self.text("Weather", self.small_font, SECONDARY), (pad, self.weather_caption_y))
+        self._segments(surface, WEATHER_OPTIONS, self.weather_rects, self.weather_rect, self.weather)
 
         for key, label in LANDSCAPE_SWITCHES:
             rect = self.landscape_switch_rects[key]
@@ -727,6 +724,29 @@ class Sidebar:
             text = self.text(label, self.body_font, TEXT)
             surface.blit(text, text.get_rect(midleft=(pad, rect.centery)))
             self._switch(surface, (rect.right - pad - px(17), rect.centery), self.landscape[key])
+
+    def _segments(self, surface, options, rects, box, chosen_key):
+        """A row of segmented buttons: the chosen one is filled blue-tonal, like a Material chip row."""
+        px, mouse = self.px, self._mouse
+        radius = px(6)
+        pygame.draw.rect(surface, SURFACE, box, border_radius=radius)
+        for i, (key, label) in enumerate(options):
+            rect = rects[key]
+            chosen = chosen_key == key
+            hover = rect.collidepoint(mouse)
+            corners = {"border_top_left_radius": radius if i == 0 else 0,
+                       "border_bottom_left_radius": radius if i == 0 else 0,
+                       "border_top_right_radius": radius if i == len(options) - 1 else 0,
+                       "border_bottom_right_radius": radius if i == len(options) - 1 else 0}
+            if chosen or hover:
+                fill = (BLUE_TONAL_HOVER if hover else BLUE_TONAL) if chosen else HOVER
+                pygame.draw.rect(surface, fill, rect, **corners)
+            font = self.section_font if chosen else self.body_font
+            text = self.text(label, font, BLUE if chosen else TEXT)
+            surface.blit(text, text.get_rect(center=rect.center))
+            if i:
+                pygame.draw.line(surface, DIVIDER, (rect.left, rect.top), (rect.left, rect.bottom - 1))
+        pygame.draw.rect(surface, DIVIDER, box, width=max(1, px(1)), border_radius=radius)
 
     def _chevron(self, surface, center, up: bool, color, size: float = 1.0):
         """A small ^ or v."""

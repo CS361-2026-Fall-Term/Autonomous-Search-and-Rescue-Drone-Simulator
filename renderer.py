@@ -18,6 +18,7 @@ import pygame
 
 import config
 import satellite
+from weather import WeatherLayer
 from motion import cone_field, fade_field
 from resources import resource_path
 from sidebar import Sidebar, MIN_HEIGHT, aa_circle, make_font
@@ -85,7 +86,7 @@ CAMERA_SETTLE = 0.15            # seconds the view must be still before the map 
 DETAIL_PIXELS = 3_000_000       # the map picture is painted this big (about), so zooming in stays sharp
 DETAIL_TILE_RANGE = (8, 48)     # pixels per tile in that picture, smallest and largest
 PREVIEW_SHARE = 0.45            # a quick, smaller picture (this share of the detail per tile) shows first
-PREVIEW_FADE = 1.5              # seconds: the full-detail picture fades in over the preview
+PREVIEW_FADE = 1.5              # seconds: the full-detail picture fades in over the preview (eased)
 SEARCHED_DETAIL = 4             # pixels per tile the searched-area mask is drawn at before smoothing
 SEARCHED_SOFTNESS = 2           # blur radius in those pixels: rounds off the tile steps at the edge
 
@@ -163,6 +164,7 @@ class Renderer:
         self._pending = None          # (satellite key, preview future, full future) while nothing shows yet
         self._refining = None         # (satellite key, full future) while the preview shows
         self._fade = None             # (old map view, start time) while the full picture fades in
+        self.weather_layer = WeatherLayer()   # rain, fog or night drawn over the map
         self._composite = None        # whole map at full detail with its tint and contour layers
         self._composite_key = None
         self._static = None           # panel background and surround (they don't move with the map)
@@ -437,7 +439,11 @@ class Renderer:
             if sim.mission_summary is not None:
                 self._draw_traveled_path(sim.mission_summary["traveled_path"])
             self._draw_objects(sim.mission)
+        weather = getattr(sim, "weather", "CLEAR")
+        self.weather_layer.draw_ground(self.screen, self, sim, weather)   # under the drone
+        if sim.mission:
             self._draw_drone(sim)
+        self.weather_layer.draw_air(self.screen, self, weather)           # rain falls over it
 
         self._draw_select(selecting, select_end)
         if self.hovered is not None:
@@ -457,7 +463,8 @@ class Renderer:
                         setup_person_type=sim.person_type if lkp else None,
                         elapsed_minutes=sim.elapsed_minutes if lkp else None,
                         setup_map_size=getattr(sim, "requested_size", None) if lkp else None,
-                        setup_landscape=getattr(sim, "requested_landscape", None) if lkp else None)
+                        setup_landscape=getattr(sim, "requested_landscape", None) if lkp else None,
+                        setup_weather=getattr(sim, "weather", None) if lkp else None)
 
     # --- Map picture (cached) ---
 
@@ -778,8 +785,7 @@ class Renderer:
         color = COORD_ON if self.show_coords else (60, 64, 67)
         text = self.coords_button_font.render("A1", True, color)
         self.screen.blit(text, text.get_rect(center=box.center))
-        pygame.draw.rect(self.screen, (218, 220, 224), box, max(1, round(u)), border_radius=radius)    
-
+        pygame.draw.rect(self.screen, (218, 220, 224), box, max(1, round(u)), border_radius=radius)
 
     def _draw_zoom_control(self):
         """+ and - buttons stacked in one rounded white box, like Google Maps."""
@@ -856,7 +862,7 @@ class Renderer:
                     (self.map_width * d, self.map_height * d))
             picture = small
             self._searched_cache = (key, picture)
-            self._blit_map_layer(self.screen, picture, SEARCHED_DETAIL, smooth=not self.camera_moving)
+        self._blit_map_layer(self.screen, picture, SEARCHED_DETAIL, smooth=not self.camera_moving)
 
     def _fill_tiles(self, cells, color: tuple, outline: bool = True):
         """Shade tiles with a see-through color, optionally with a solid edge."""

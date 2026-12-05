@@ -1,0 +1,253 @@
+"""
+Weather drawn over the map: rain, fog and night.
+
+The map picture itself never changes; each kind of weather is a layer drawn on top of it
+every frame:
+    RAIN   duller, cooler light, slanting streaks of rain and splashes on the ground
+    FOG    a pale haze with soft banks of fog drifting across the map
+    NIGHT  dark blue everywhere except where the drone's lights reach: a pool of light
+           under the drone and its camera cone
+
+How weather affects what the drone can see is in target_identifier.WEATHER_EFFECTS.
+"""
+import random
+import time
+
+import numpy as np
+import pygame
+
+WEATHERS = ["CLEAR", "RAIN", "FOG", "NIGHT"]
+LABELS = {"CLEAR": "Clear", "RAIN": "Rain", "FOG": "Fog", "NIGHT": "Night"}
+
+
+def next_weather(weather: str) -> str:
+    """The weather after this one, for the W key: Clear, Rain, Fog, Night, then Clear again."""
+    i = WEATHERS.index(weather) if weather in WEATHERS else -1
+    return WEATHERS[(i + 1) % len(WEATHERS)]
+
+
+# --- Rain ---
+RAIN_TINT = (176, 184, 198)        # multiplied over the map: duller, cooler light under cloud
+RAIN_DENSITY = 1 / 2400            # streaks per screen pixel of map in view
+RAIN_SPEED = (950, 1350)           # points per second
+RAIN_LENGTH = (9, 17)              # points
+RAIN_SLANT = 0.25                  # sideways drift for each point of fall (the wind)
+RAIN_COLOR = (206, 214, 228)
+SPLASH_RATE = 1 / 9000             # new splashes per second per screen pixel of map in view
+SPLASH_LIFE = 0.28                 # seconds
+SPLASH_SIZE = 7                    # points across when fully spread
+
+# --- Fog ---
+FOG_HAZE = (226, 230, 234, 78)     # even haze over everything
+# Banks of fog: (size of the pattern in tiles, drift in tiles per second (x, y), thickest alpha)
+FOG_BANKS = ((23.0, (0.30, 0.10), 170), (13.7, (-0.18, 0.14), 110))
+FOG_TEXTURE = 384                  # pixels: the fog pattern is made once at this size, then scaled
+FOG_MAX_PX = 2400                  # the pattern stops growing past this many points when zoomed in
+
+# --- Night ---
+NIGHT_DARK = (8, 14, 38, 178)      # dark blue laid over the map
+NIGHT_LIT = 8                      # darkness left (alpha) where the drone's lights are brightest
+SPOTLIGHT_TILES = 1.7              # radius of the pool of light under the drone
+CONE_LIGHT_TILES = 1.3             # radius of the light on each tile in the camera cone
+
+
+def tileable_noise(size: int, cells: tuple, rng) -> np.ndarray:
+    """Soft noise (0 to 1) that repeats seamlessly every `size` pixels, both ways."""
+    total = np.zeros((size, size), dtype=np.float32)
+    weight = 0.0
+    for i, count in enumerate(cells):
+        grid = rng.random((count, count)).astype(np.float32)
+        pos = np.arange(size, dtype=np.float32) * count / size
+        i0 = pos.astype(int) % count
+        i1 = (i0 + 1) % count
+        t = pos - np.floor(pos)
+        t = t * t * (3 - 2 * t)
+        rows = grid[i0] * (1 - t)[:, None] + grid[i1] * t[:, None]
+        layer = rows[:, i0] * (1 - t)[None, :] + rows[:, i1] * t[None, :]
+        amp = 0.5 ** i
+        total += amp * layer
+        weight += amp
+    return total / weight
+
+
+def light_sprite(radius: int, lit: int, dark: int) -> pygame.Surface:
+    """
+    A round patch of light: alpha `lit` in the middle easing out to `dark` at the edge.
+    Blitted onto the darkness with BLEND_RGBA_MIN, it lifts the darkness there.
+    """
+    size = max(2, radius * 2)
+    ys, xs = np.mgrid[0:size, 0:size].astype(np.float32) + 0.5
+    d = np.clip(np.hypot(xs - size / 2, ys - size / 2) / (size / 2), 0, 1)
+    fade = d * d * (3 - 2 * d)
+    sprite = pygame.Surface((size, size), pygame.SRCALPHA)
+    sprite.fill(NIGHT_DARK[:3] + (255,))
+    pygame.surfarray.pixels_alpha(sprite)[:] = (lit + (dark - lit) * fade).astype(np.uint8).T
+    return sprite
+
+
+class WeatherLayer:
+    """Draws the current weather over the part of the map in view, and animates it."""
+
+    def __init__(self, seed: int = 7):
+        self.rng = random.Random(seed)
+        self._clock = None
+        self._t = 0.0
+        self._dt = 0.0
+        self._drops = []          # [x, y, length, speed] in points, relative to the view
+        self._splashes = []       # [x, y, age]
+        self._drop_area = None
+        self._fog_base = None     # fog patterns, one per bank, at FOG_TEXTURE pixels
+        self._fog_scaled = {}     # (bank, size) -> scaled pattern
+        self._lights = {}         # (radius, lit) -> light sprite
+        self._overlay = None      # reusable full-view surface
+
+    # --- Time ---
+
+    def _tick(self) -> float:
+        now = time.perf_counter()
+        dt = 0.0 if self._clock is None else min(0.1, now - self._clock)
+        self._clock = now
+        self._t += dt
+        self._dt = dt
+        return dt
+
+    # --- Drawing ---
+
+    def draw_ground(self, screen, renderer, sim, weather: str):
+        """Weather at ground level, drawn over the map and objects but under the drone."""
+        dt = self._tick()
+        view = renderer.view_rect
+        if weather == "CLEAR" or view.width <= 0 or view.height <= 0:
+            return
+        if weather == "RAIN":
+            screen.fill(RAIN_TINT, view, special_flags=pygame.BLEND_RGB_MULT)
+            self._draw_splashes(screen, view, dt, renderer.ui_scale)
+        elif weather == "FOG":
+            self._draw_fog(screen, renderer, view)
+        elif weather == "NIGHT":
+            self._draw_night(screen, renderer, sim, view)
+
+    def draw_air(self, screen, renderer, weather: str):
+        """Weather in the air, drawn over everything on the map (falling rain)."""
+        view = renderer.view_rect
+        if weather != "RAIN" or view.width <= 0 or view.height <= 0:
+            return
+        self._draw_rain(screen, view, renderer.ui_scale)
+
+    # --- Rain ---
+
+    def _draw_rain(self, screen, view, u: float):
+        area = (view.width, view.height)
+        if self._drop_area != area:
+            self._drop_area = area
+            count = int(view.width * view.height * RAIN_DENSITY)
+            self._drops = [[self.rng.uniform(0, view.width), self.rng.uniform(0, view.height),
+                            self.rng.uniform(*RAIN_LENGTH) * u, self.rng.uniform(*RAIN_SPEED) * u]
+                           for _ in range(count)]
+        dt = min(0.05, self._dt)
+        width = max(1, round(u))
+        for drop in self._drops:
+            drop[1] += drop[3] * dt
+            drop[0] += drop[3] * RAIN_SLANT * dt
+            if drop[1] > view.height:
+                drop[1] -= view.height + drop[2]
+                drop[0] = self.rng.uniform(-view.height * RAIN_SLANT, view.width)
+            if drop[0] > view.width:
+                drop[0] -= view.width
+            x, y = view.left + drop[0], view.top + drop[1]
+            pygame.draw.line(screen, RAIN_COLOR, (x, y), (x - drop[2] * RAIN_SLANT, y - drop[2]), width)
+
+    def _draw_splashes(self, screen, view, dt: float, u: float):
+        expected = view.width * view.height * SPLASH_RATE * dt
+        while expected > 0:
+            if self.rng.random() < min(1.0, expected):
+                self._splashes.append([self.rng.uniform(0, view.width), self.rng.uniform(0, view.height), 0.0])
+            expected -= 1
+        alive = []
+        for splash in self._splashes:
+            splash[2] += dt
+            if splash[2] >= SPLASH_LIFE:
+                continue
+            alive.append(splash)
+            grow = splash[2] / SPLASH_LIFE
+            w = max(2, round(SPLASH_SIZE * u * grow))
+            rect = pygame.Rect(0, 0, w, max(1, w // 2))
+            rect.center = (round(view.left + splash[0]), round(view.top + splash[1]))
+            pygame.draw.ellipse(screen, RAIN_COLOR, rect, 1)
+        self._splashes = alive
+
+    # --- Fog ---
+
+    def _draw_fog(self, screen, renderer, view):
+        screen.blit(self._view_overlay(view, FOG_HAZE), view)
+        if self._fog_base is None:
+            rng = np.random.default_rng(11)
+            self._fog_base = []
+            for _, _, alpha in FOG_BANKS:
+                noise = tileable_noise(FOG_TEXTURE, (2, 4, 8, 16, 32), rng)
+                patch = pygame.Surface((FOG_TEXTURE, FOG_TEXTURE), pygame.SRCALPHA)
+                patch.fill((236, 239, 242, 255))
+                lo, hi = np.quantile(noise, (0.35, 0.92))          # about a third of the sky stays clear
+                thick = np.clip((noise - lo) / (hi - lo), 0, 1)
+                thick = thick * thick * (3 - 2 * thick)
+                pygame.surfarray.pixels_alpha(patch)[:] = (thick * alpha).astype(np.uint8).T
+                self._fog_base.append(patch)
+        clip = screen.get_clip()
+        screen.set_clip(view)
+        t = renderer.tile_w
+        for i, (tiles, (drift_x, drift_y), _) in enumerate(FOG_BANKS):
+            size = int(min(FOG_MAX_PX * renderer.ui_scale, max(64, tiles * t)))
+            size = max(64, round(size / 16) * 16)          # fewer rescales while zooming
+            key = (i, size)
+            patch = self._fog_scaled.get(key)
+            if patch is None:
+                if len(self._fog_scaled) > 24:
+                    self._fog_scaled.clear()
+                patch = self._fog_scaled[key] = pygame.transform.smoothscale(self._fog_base[i], (size, size))
+            # Anchored to the map (it pans with it), drifting with the wind.
+            anchor_x = renderer.map_x_offset + drift_x * self._t * t
+            anchor_y = renderer.map_y_offset + drift_y * self._t * t
+            x0 = view.left - (view.left - anchor_x) % size
+            y = view.top - (view.top - anchor_y) % size
+            while y < view.bottom:
+                x = x0
+                while x < view.right:
+                    screen.blit(patch, (round(x), round(y)))
+                    x += size
+                y += size
+        screen.set_clip(clip)
+
+    def _view_overlay(self, view, color) -> pygame.Surface:
+        if self._overlay is None or self._overlay.get_size() != view.size:
+            self._overlay = pygame.Surface(view.size, pygame.SRCALPHA)
+        self._overlay.fill(color)
+        return self._overlay
+
+    # --- Night ---
+
+    def _light(self, radius: int, lit: int) -> pygame.Surface:
+        key = (radius, lit)
+        sprite = self._lights.get(key)
+        if sprite is None:
+            if len(self._lights) > 40:
+                self._lights.clear()
+            sprite = self._lights[key] = light_sprite(radius, lit, NIGHT_DARK[3])
+        return sprite
+
+    def _draw_night(self, screen, renderer, sim, view):
+        dark = self._view_overlay(view, NIGHT_DARK)
+        mission = getattr(sim, "mission", None)
+        if mission is not None:
+            t = renderer.tile_w
+            cone = self._light(max(2, round(CONE_LIGHT_TILES * t)), NIGHT_LIT + 30)
+            half = cone.get_width() / 2
+            for cell in mission.last_fov:
+                cx, cy = renderer.tile_center(cell)
+                dark.blit(cone, (round(cx - view.left - half), round(cy - view.top - half)),
+                          special_flags=pygame.BLEND_RGBA_MIN)
+            spot = self._light(max(2, round(SPOTLIGHT_TILES * t)), NIGHT_LIT)
+            half = spot.get_width() / 2
+            cx, cy = renderer.tile_center(sim.drone_draw_pos())
+            dark.blit(spot, (round(cx - view.left - half), round(cy - view.top - half)),
+                      special_flags=pygame.BLEND_RGBA_MIN)
+        screen.blit(dark, view)
