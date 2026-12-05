@@ -291,3 +291,39 @@ def test_weather_picker_thumb_slides_to_the_choice():
         panel._weather_clock -= 0.1
         panel._draw_landscape(surface)
     assert panel._weather_thumb_x == end                       # and settles on Night
+
+
+
+def test_weather_changes_are_logged():
+    from simulation import Simulation
+    logs = []
+    sim = Simulation(30, 24, seed=4, log=logs.append)
+    sim.post_lkp_setup((15, 12))
+    assert any(line.startswith("Weather: Clear") for line in logs)
+    sim.set_weather("FOG")
+    assert logs.count("Weather changed to Fog (the camera sees 3 tiles, at 80% visibility)") == 1
+    sim.set_weather("FOG")                                       # no change, nothing logged
+    assert sum("Weather changed" in line for line in logs) == 1
+
+
+def test_mission_summary_records_the_weather():
+    from simulation import Simulation
+    sim = Simulation(30, 24, seed=4, log=lambda *_: None)
+    sim.post_lkp_setup((15, 12))
+    sim.set_weather("RAIN")
+    sim.end_mission("found", "done")
+    assert sim.mission_summary["weather"] == "Rain"
+
+
+def test_weather_row_fits_in_the_status_area():
+    import pygame
+    from tests.test_person_types import make_panel
+    from target_identifier import weather_reach_text
+    panel = make_panel()
+    assert weather_reach_text("FOG") == "Sees 3 tiles · 80% clear"
+    battery_bottom = panel.detail_rows[7] + panel.px(36)        # the battery row and its note
+    assert battery_bottom <= panel.divider_ys[1]
+    status = ("Searching", "Position: (1, 2)", "Map searched: 5%", "Speed: 1.0 tiles/s",
+              "Altitude: 50 m", "Battery: 90% · 3 min remaining")
+    panel.draw(pygame.Surface(panel.rect.size), status, 60, False, False, {}, (0, 0), False,
+               person="Hiker", elapsed_hours=1.0, weather="NIGHT")

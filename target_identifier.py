@@ -68,6 +68,21 @@ def weather_effects(weather: str) -> tuple:
     """(cone reach in tiles, share of visibility left) for this weather; unknown weather is clear."""
     return WEATHER_EFFECTS.get(weather, WEATHER_EFFECTS["CLEAR"])
 
+
+
+WEATHER_LABELS = {"CLEAR": "Clear", "RAIN": "Rain", "FOG": "Fog", "NIGHT": "Night"}
+
+
+def weather_label(weather: str) -> str:
+    """The weather's name for the panel and the log, e.g. "Fog"."""
+    return WEATHER_LABELS.get(weather, "Clear")
+
+
+def weather_reach_text(weather: str) -> str:
+    """What the weather lets the drone see, for the panel, e.g. "3 tiles · 80%"."""
+    depth, clarity = weather_effects(weather)
+    return f"Sees {depth} tiles · {round(clarity * 100)}% clear"
+
 DIRECTIONS = {
     "N":  (0, -1),
     "NE": (1, -1),

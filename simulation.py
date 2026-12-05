@@ -20,7 +20,7 @@ from motion import lerp_point, HEADING_ANGLES, ease_angle, look_ahead_angle
 from probability import build_probability_map, person_spawn_map, normalize
 from rover import Rover, SUCCESS, STUCK
 from target_identifier import (place_objects, BLOCKING_TILES, is_person, heading_toward,
-                               PERSON_TYPE_WEIGHTS, object_counts)
+                               PERSON_TYPE_WEIGHTS, object_counts, weather_effects, weather_label)
 from world import TerrainMap, MIN_START_AREA_SHARE
 
 # How a mission ended (Simulation.outcome). None while the mission is still running.
@@ -196,7 +196,7 @@ class Simulation:
             self.probability_map = build_probability_map(terrain.terrain, terrain.elevation, self.lkp)
         self.mission = Mission(self.terrain.terrain, objects, probability=self.probability_map,
                                weather=self.weather)
-        self.log(f"Objects placed: {objects}")
+        self.log(f"Weather: {self._weather_note()}")
 
         self.drone.angle = HEADING_ANGLES[self.mission.heading]   # new mission: face the start heading
         self.drone.speed = 0.0
@@ -365,9 +365,17 @@ class Simulation:
 
     def set_weather(self, weather: str):
         """Change the weather (also during a mission: the drone sees as well as the weather lets it)."""
+        changed = weather != self.weather
         self.weather = weather
         if self.mission is not None and hasattr(self.mission, "set_weather"):
             self.mission.set_weather(weather)
+            if changed and self.outcome is None:
+                self.log(f"Weather changed to {self._weather_note()}")
+
+    def _weather_note(self) -> str:
+        """The weather and what it does to the search, for the log."""
+        depth, clarity = weather_effects(self.weather)
+        return f"{weather_label(self.weather)} (the camera sees {depth} tiles, at {clarity:.0%} visibility)"
 
     def _reachable_tiles(self) -> set:
         """Tiles the drone can fly to from where it is (worked out again only when the map changes)."""
@@ -555,6 +563,7 @@ class Simulation:
         found_at = next((pos for pos, kind in self.mission.objects.items() if is_person(kind)), None)
         self.mission_summary = {
             "person_type": self.person_label() or PERSON_LABELS.get(self.person_type, "Person"),
+            "weather": weather_label(self.weather),
             "found_at": found_at if success else None,   # the person's tile, only when they were found
             "battery_consumed": round(max(0.0, battery_consumed), 1),
             "time_elapsed": self.elapsed,

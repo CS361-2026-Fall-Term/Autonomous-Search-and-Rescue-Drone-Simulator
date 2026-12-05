@@ -13,6 +13,7 @@ import math
 import pygame
 import pygame.gfxdraw
 from mission import PERSON_LABELS
+from target_identifier import weather_label, weather_reach_text
 
 import config
 from config import LOW_BATTERY
@@ -148,7 +149,8 @@ class Sidebar:
 
         self.headline_y = px(80)
         self.headline_line_h = px(21)             # the headline gets two lines, so long ones wrap
-        self.detail_rows = [px(128) + i * px(30) for i in range(7)]   # person, position, searched, speed, altitude, time, battery
+        # person, position, searched, speed, altitude, time, weather, battery
+        self.detail_rows = [px(128) + i * px(26) for i in range(8)]
         self.divider_ys = [px(70), px(350)]
 
         # Round action buttons in a row, labels underneath (like Directions / Save / Share).
@@ -484,7 +486,8 @@ class Sidebar:
     def draw(self, surface: pygame.Surface, status, fps: float, paused: bool,
              show_hidden: bool, views: dict, mouse_pos: tuple, waiting_for_lkp: bool,person: str = None, elapsed_hours=None,
              mission_summary: dict = None, setup_person_type: str = None, elapsed_minutes: int = None,
-             setup_map_size: tuple = None, setup_landscape: dict = None, setup_weather: str = None):
+             setup_map_size: tuple = None, setup_landscape: dict = None, setup_weather: str = None,
+             weather: str = None):
         self._mouse = mouse_pos
         if setup_map_size is not None:
             self.map_size = tuple(setup_map_size)
@@ -507,7 +510,7 @@ class Sidebar:
         if mission_summary is not None:
             self._draw_mission_summary(surface, mission_summary)
         else:
-            self._draw_status(surface, status, waiting_for_lkp,person, elapsed_hours)
+            self._draw_status(surface, status, waiting_for_lkp, person, elapsed_hours, weather)
 
         if waiting_for_lkp and mission_summary is None:
             self._draw_landscape(surface)
@@ -536,6 +539,7 @@ class Sidebar:
         elapsed_text = f"{hours:d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:d}:{seconds:02d}"
         stats = [
             ("Person Type", summary.get("person_type", "Unknown")),
+            ("Weather", summary.get("weather", "Clear")),
             ("Found At", str(summary["found_at"]) if summary.get("found_at") else "Not found"),
             ("Battery Consumed", f"{summary['battery_consumed']:.1f}%"),
             ("Time Elapsed", elapsed_text),
@@ -550,7 +554,7 @@ class Sidebar:
                          (pad + px(120), y - px(1)))
 
         success = summary["result"] == "MISSION SUCCESS"
-        card = pygame.Rect(pad, self.detail_rows[len(stats)] + px(8), inner, px(26))   # under the last row
+        card = pygame.Rect(pad, self.detail_rows[len(stats)] + px(4), inner, px(26))   # under the last row
         pygame.draw.rect(surface, (232, 245, 233) if success else (252, 232, 230),
                          card, border_radius=px(6))
         result_font = make_font(px(14), medium=True)
@@ -558,7 +562,7 @@ class Sidebar:
         result_text = self.text(summary["result"], result_font, result_color)
         surface.blit(result_text, result_text.get_rect(center=card.center))
 
-    def _draw_status(self, surface, status, waiting_for_lkp, person=None, elapsed_hours=None):
+    def _draw_status(self, surface, status, waiting_for_lkp, person=None, elapsed_hours=None, weather=None):
         px, pad = self.px, self.pad
         inner = self.rect.width - 2 * pad
         if waiting_for_lkp:
@@ -581,9 +585,16 @@ class Sidebar:
                     ("Position", "Searched", "Speed", "Altitude"), values)
         if elapsed_hours is not None:
             rows.append(("clock", "Time elapsed", format_hours(elapsed_hours)))
+        if weather is not None:
+            # The weather, with how far and how well the camera sees in it on the right.
+            rows.append((("weather", weather), weather_reach_text(weather), weather_label(weather)))
         for y, (icon, label, value) in zip(self.detail_rows, rows):
             center_y = y + px(12)
-            self._icon(surface, icon, (pad + px(10), center_y), SECONDARY)
+            if isinstance(icon, tuple):           # a weather symbol, as on the setup screen
+                symbol = self._apple_part(icon[1], (px(20), px(20)), SECONDARY)
+                surface.blit(symbol, symbol.get_rect(center=(pad + px(10), center_y)))
+            else:
+                self._icon(surface, icon, (pad + px(10), center_y), SECONDARY)
             # The value gets the room the label leaves, so the two never run into each other
             # (fonts differ between computers). A value too long for that is shortened with "…".
             label_text = self.text(label, self.small_font, SECONDARY)
@@ -597,7 +608,7 @@ class Sidebar:
             fraction = float(values[1].rstrip("%")) / 100
         except ValueError:
             fraction = 0.0
-        bar = pygame.Rect(pad + px(36), self.detail_rows[2] + px(26), inner - px(36), px(4))
+        bar = pygame.Rect(pad + px(36), self.detail_rows[2] + px(25), inner - px(36), px(4))
         pygame.draw.rect(surface, BLUE_TONAL_HOVER, bar, border_radius=px(2))
         done = bar.copy()
         done.width = max(0, round(bar.width * min(fraction, 1.0)))

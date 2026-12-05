@@ -470,7 +470,8 @@ class Renderer:
                         elapsed_minutes=sim.elapsed_minutes if lkp else None,
                         setup_map_size=getattr(sim, "requested_size", None) if lkp else None,
                         setup_landscape=getattr(sim, "requested_landscape", None) if lkp else None,
-                        setup_weather=getattr(sim, "weather", None) if lkp else None)
+                        setup_weather=getattr(sim, "weather", None) if lkp else None,
+                        weather=None if lkp else getattr(sim, "weather", None))
 
     # --- Map picture (cached) ---
 
