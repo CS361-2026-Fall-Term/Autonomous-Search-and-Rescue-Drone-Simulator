@@ -10,6 +10,7 @@ every frame:
 
 How weather affects what the drone can see is in target_identifier.WEATHER_EFFECTS.
 """
+import math
 import random
 import time
 
@@ -26,16 +27,25 @@ def next_weather(weather: str) -> str:
     return WEATHERS[(i + 1) % len(WEATHERS)]
 
 
+def zoom_share(renderer) -> float:
+    """How far zoomed in the map is: 0 when it fits the window, 1 at the closest zoom."""
+    from renderer import MAX_ZOOM                  # here, not at the top: renderer imports this module
+    zoom = getattr(renderer, "zoom", 1.0)
+    return max(0.0, min(1.0, math.log(max(zoom, 1.0)) / math.log(MAX_ZOOM)))
+
+
 # --- Rain ---
 RAIN_TINT = (176, 184, 198)        # multiplied over the map: duller, cooler light under cloud
-RAIN_DENSITY = 1 / 2400            # streaks per screen pixel of map in view
-RAIN_SPEED = (950, 1350)           # points per second
-RAIN_LENGTH = (9, 17)              # points
+RAIN_DENSITY = 1 / 9000            # streaks per screen pixel of map in view
+RAIN_SPEED = (700, 950)            # points per second, zoomed all the way in
+RAIN_LENGTH = (10, 18)             # points, zoomed all the way in
+RAIN_SPEED_ZOOMED_OUT = 0.11       # share of that speed when the whole map is in view
+RAIN_LENGTH_ZOOMED_OUT = 0.5       # share of that length when the whole map is in view
 RAIN_SLANT = 0.25                  # sideways drift for each point of fall (the wind)
-RAIN_COLOR = (206, 214, 228)
-SPLASH_RATE = 1 / 9000             # new splashes per second per screen pixel of map in view
+RAIN_COLOR = (214, 222, 234, 130)  # see-through, so it doesn't flicker hard over the map
+SPLASH_RATE = 1 / 30000            # new splashes per second per screen pixel of map in view
 SPLASH_LIFE = 0.28                 # seconds
-SPLASH_SIZE = 7                    # points across when fully spread
+SPLASH_SIZE = 7                    # points across when fully spread, zoomed all the way in
 
 # --- Fog ---
 FOG_HAZE = (226, 230, 234, 78)     # even haze over everything
@@ -96,6 +106,7 @@ class WeatherLayer:
         self._drops = []          # [x, y, length, speed] in points, relative to the view
         self._splashes = []       # [x, y, age]
         self._drop_area = None
+        self._rain_layer = None   # see-through layer the streaks are drawn on
         self._fog_base = None     # fog patterns, one per bank, at FOG_TEXTURE pixels
         self._fog_scaled = {}     # (bank, size) -> scaled pattern
         self._lights = {}         # (radius, lit) -> light sprite
@@ -121,7 +132,8 @@ class WeatherLayer:
             return
         if weather == "RAIN":
             screen.fill(RAIN_TINT, view, special_flags=pygame.BLEND_RGB_MULT)
-            self._draw_splashes(screen, view, dt, renderer.ui_scale)
+            near = RAIN_LENGTH_ZOOMED_OUT + (1 - RAIN_LENGTH_ZOOMED_OUT) * zoom_share(renderer)
+            self._draw_splashes(screen, view, dt, renderer.ui_scale * near)
         elif weather == "FOG":
             self._draw_fog(screen, renderer, view)
         elif weather == "NIGHT":
@@ -132,30 +144,44 @@ class WeatherLayer:
         view = renderer.view_rect
         if weather != "RAIN" or view.width <= 0 or view.height <= 0:
             return
-        self._draw_rain(screen, view, renderer.ui_scale)
+        self._draw_rain(screen, renderer, view)
 
     # --- Rain ---
 
-    def _draw_rain(self, screen, view, u: float):
+    def _draw_rain(self, screen, renderer, view):
+        """
+        Streaks falling over the map. Zoomed out they fall slower and shorter, since the
+        whole map is far away; they're drawn see-through on a layer so they're easy on the eye.
+        """
+        u = renderer.ui_scale
         area = (view.width, view.height)
         if self._drop_area != area:
             self._drop_area = area
             count = int(view.width * view.height * RAIN_DENSITY)
+            # [x, y, length, speed]; length and speed are for the closest zoom
             self._drops = [[self.rng.uniform(0, view.width), self.rng.uniform(0, view.height),
                             self.rng.uniform(*RAIN_LENGTH) * u, self.rng.uniform(*RAIN_SPEED) * u]
                            for _ in range(count)]
+            self._rain_layer = pygame.Surface(area, pygame.SRCALPHA)
+        share = zoom_share(renderer)
+        fast = RAIN_SPEED_ZOOMED_OUT + (1 - RAIN_SPEED_ZOOMED_OUT) * share
+        long = RAIN_LENGTH_ZOOMED_OUT + (1 - RAIN_LENGTH_ZOOMED_OUT) * share
+        layer = self._rain_layer
+        layer.fill((0, 0, 0, 0))
         dt = min(0.05, self._dt)
         width = max(1, round(u))
         for drop in self._drops:
-            drop[1] += drop[3] * dt
-            drop[0] += drop[3] * RAIN_SLANT * dt
+            speed, length = drop[3] * fast, drop[2] * long
+            drop[1] += speed * dt
+            drop[0] += speed * RAIN_SLANT * dt
             if drop[1] > view.height:
-                drop[1] -= view.height + drop[2]
+                drop[1] -= view.height + length
                 drop[0] = self.rng.uniform(-view.height * RAIN_SLANT, view.width)
             if drop[0] > view.width:
                 drop[0] -= view.width
-            x, y = view.left + drop[0], view.top + drop[1]
-            pygame.draw.line(screen, RAIN_COLOR, (x, y), (x - drop[2] * RAIN_SLANT, y - drop[2]), width)
+            x, y = drop[0], drop[1]
+            pygame.draw.line(layer, RAIN_COLOR, (x, y), (x - length * RAIN_SLANT, y - length), width)
+        screen.blit(layer, view.topleft)
 
     def _draw_splashes(self, screen, view, dt: float, u: float):
         expected = view.width * view.height * SPLASH_RATE * dt
@@ -173,7 +199,7 @@ class WeatherLayer:
             w = max(2, round(SPLASH_SIZE * u * grow))
             rect = pygame.Rect(0, 0, w, max(1, w // 2))
             rect.center = (round(view.left + splash[0]), round(view.top + splash[1]))
-            pygame.draw.ellipse(screen, RAIN_COLOR, rect, 1)
+            pygame.draw.ellipse(screen, RAIN_COLOR[:3], rect, 1)
         self._splashes = alive
 
     # --- Fog ---
