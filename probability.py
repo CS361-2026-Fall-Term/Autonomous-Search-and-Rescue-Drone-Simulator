@@ -35,6 +35,34 @@ PERSON_TRAVERSAL = {
     "TOURIST": {},
 }
 
+# How the weather changes where a lost person goes (it's decided when the mission starts):
+#   reach    share of the usual distance they get from the last known position
+#   terrain  extra weight on some tiles (below 1: they avoid them)
+#   shelter  extra weight for trees around a tile, up to 1 + shelter
+#   note     what that means, for the mission log
+WEATHER_BEHAVIOR = {
+    "CLEAR": {"reach": 1.0, "terrain": {}, "shelter": 0.0, "note": ""},
+    "RAIN":  {"reach": 0.8, "terrain": {EMPTY: 0.7, FIELD: 0.5, SAND: 0.5, TRAIL: 0.6, MOUNTAIN_TOP: 0.5},
+              "shelter": 1.5, "note": "the person has likely taken shelter under trees"},
+    "FOG":   {"reach": 0.6, "terrain": {TRAIL: 3.0},
+              "shelter": 0.0, "note": "the person has likely kept to trails and not gone far"},
+    "NIGHT": {"reach": 0.3, "terrain": {MOUNTAIN_TOP: 0.5},
+              "shelter": 0.5, "note": "the person has likely stopped for the night, close to where they were last seen"},
+}
+
+
+def weather_behavior(weather: str) -> dict:
+    """WEATHER_BEHAVIOR for this weather; unknown weather is clear."""
+    return WEATHER_BEHAVIOR.get(weather, WEATHER_BEHAVIOR["CLEAR"])
+
+
+def weather_weight(grid, pos: tuple, tile: int, behavior: dict) -> float:
+    """How much more (or less) likely the weather makes this tile."""
+    weight = behavior["terrain"].get(tile, 1.0)
+    if behavior["shelter"]:
+        weight *= 1.0 + behavior["shelter"] * tree_density(grid, pos)
+    return weight
+
 def tree_density(grid, pos: tuple) -> float:
     """Fraction (0 to 1) of the tiles in the 3x3 block around pos that are trees."""
     x, y = pos
@@ -126,7 +154,7 @@ def obscurity_weight(tile: int) -> float:
 
 
 def build_probability_map(grid, elevation, lkp=None, person_type=None, elapsed_hours=1.0,
-                          elapsed_minutes=None) -> list:
+                          elapsed_minutes=None, weather="CLEAR") -> list:
     """
     Return prob[y][x], the chance the person is on each tile. The map sums to 1.
 
@@ -140,8 +168,10 @@ def build_probability_map(grid, elevation, lkp=None, person_type=None, elapsed_h
         terrain     TILE_OBSCURITY_WEIGHT (hidden tiles are likelier)
         elevation   lower ground is likelier (down to 1 - ELEVATION_PENALTY)
         trees       more trees around the tile is likelier (up to 1 + TREE_BONUS)
+        weather     WEATHER_BEHAVIOR: how far they got, and where they'd shelter or walk
     """
     width, height = get_grid_size(grid)
+    behavior = weather_behavior(weather)
     low, high = config.MIN_ELEVATION, config.MAX_ELEVATION
     if person_type:
         distances = travel_distances(grid, lkp, PERSON_TRAVERSAL.get(person_type))
@@ -149,7 +179,7 @@ def build_probability_map(grid, elevation, lkp=None, person_type=None, elapsed_h
         distances = travel_distances(grid, lkp)
     if elapsed_minutes is not None:
         elapsed_hours = elapsed_minutes / 60.0
-    distance_scale = distance_scale_for_time(elapsed_hours)
+    distance_scale = distance_scale_for_time(elapsed_hours) * behavior["reach"]
 
     scores = [
         [0.0 for _ in range(width)]
@@ -199,6 +229,7 @@ def build_probability_map(grid, elevation, lkp=None, person_type=None, elapsed_h
                 * obscurity_score
                 * elevation_score
                 * tree_score
+                * weather_weight(grid, (x, y), tile, behavior)
             )
 
     #  * TILE_OBSCURITY_WEIGHT[get_cell(grid,(x,y))]
@@ -219,7 +250,7 @@ def tile_score(probability, tile: tuple, pos: tuple) -> float:
 
 
 def person_spawn_map(grid, elevation, lkp, person_type: str, elapsed_hours=1.0,
-                     elapsed_minutes=None) -> list:
+                     elapsed_minutes=None, weather="CLEAR") -> list:
     """
     Where one kind of person is likely to be: weights[y][x] (not normalized).
 
@@ -230,13 +261,15 @@ def person_spawn_map(grid, elevation, lkp, person_type: str, elapsed_hours=1.0,
         distance    walking distance from the lkp, with this kind's PERSON_TRAVERSAL costs
         terrain     PERSON_TYPE_WEIGHTS for this kind
         elevation   PERSON_ELEVATION: how close the tile is to this kind's favorite height
+        weather     WEATHER_BEHAVIOR: how far they got, and where they'd shelter or walk
     """
     width, height = get_grid_size(grid)
+    behavior = weather_behavior(weather)
     low, high = config.MIN_ELEVATION, config.MAX_ELEVATION
     distances = travel_distances(grid, lkp, PERSON_TRAVERSAL.get(person_type))
     if elapsed_minutes is not None:
         elapsed_hours = elapsed_minutes / 60.0
-    distance_scale = distance_scale_for_time(elapsed_hours)
+    distance_scale = distance_scale_for_time(elapsed_hours) * behavior["reach"]
     weights = [[0.0] * width for _ in range(height)]
     for y in range(height):
         for x in range(width):
@@ -245,7 +278,8 @@ def person_spawn_map(grid, elevation, lkp, person_type: str, elapsed_hours=1.0,
             share = (elevation[y][x] - low) / (high - low) if high > low else 0.0
             share = max(0.0, min(1.0, share))
             weights[y][x] = (math.exp(-distances[y][x] / distance_scale)
-                             * person_weight(grid, (x, y), person_type, share))
+                             * person_weight(grid, (x, y), person_type, share)
+                             * weather_weight(grid, (x, y), get_cell(grid, (x, y)), behavior))
     return weights
 
 

@@ -327,3 +327,53 @@ def test_weather_row_fits_in_the_status_area():
               "Altitude: 50 m", "Battery: 90% · 3 min remaining")
     panel.draw(pygame.Surface(panel.rect.size), status, 60, False, False, {}, (0, 0), False,
                person="Hiker", elapsed_hours=1.0, weather="NIGHT")
+
+
+
+# --- Where the person goes ---
+
+def _spawn_shares(weather):
+    """(share among trees, share on trails, average distance from the lkp) of a hiker's spawn map."""
+    import math
+    from simulation import Simulation
+    from probability import person_spawn_map, tree_density
+    from target_identifier import TRAIL
+    sim = Simulation(40, 30, seed=2, log=lambda *_: None)
+    terrain, lkp = sim.terrain, (20, 15)
+    grid = terrain.terrain
+    spawn = person_spawn_map(grid, terrain.elevation, lkp, "HIKER", 1.0, weather=weather)
+    total = sum(map(sum, spawn))
+    cells = [(x, y, w / total) for y, row in enumerate(spawn) for x, w in enumerate(row)]
+    trees = sum(w for x, y, w in cells if tree_density(grid, (x, y)) >= 0.5)
+    trails = sum(w for x, y, w in cells if grid[y][x] == TRAIL)
+    distance = sum(w * math.dist((x, y), lkp) for x, y, w in cells)
+    return trees, trails, distance
+
+
+def test_in_rain_the_person_shelters_under_trees():
+    clear, rain = _spawn_shares("CLEAR"), _spawn_shares("RAIN")
+    assert rain[0] > clear[0] * 1.3
+
+
+def test_in_fog_the_person_keeps_to_trails_and_stays_closer():
+    clear, fog = _spawn_shares("CLEAR"), _spawn_shares("FOG")
+    assert fog[1] > clear[1] * 1.5
+    assert fog[2] < clear[2]
+
+
+def test_at_night_the_person_stops_close_to_where_they_were_seen():
+    clear, night = _spawn_shares("CLEAR"), _spawn_shares("NIGHT")
+    assert night[2] < clear[2] - 1
+
+
+def test_the_drone_searches_with_the_weather_in_mind():
+    from simulation import Simulation
+    logs = []
+    sim = Simulation(40, 30, seed=2, log=logs.append)
+    sim.weather = "RAIN"
+    sim.post_lkp_setup((20, 15), person_type="HIKER")
+    rainy = sim.probability_map
+    assert any("taken shelter under trees" in line for line in logs)
+    sim.weather = "CLEAR"
+    sim.post_lkp_setup((20, 15), person_type="HIKER")
+    assert rainy != sim.probability_map
