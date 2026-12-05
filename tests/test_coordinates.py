@@ -35,6 +35,20 @@ def test_labels_thin_out_when_they_would_overlap():
     assert label_step(30, 20) == 1          # room for every label
     assert label_step(8, 20) == 5           # every 5th
     assert label_step(1, 20) == 20
+    assert label_step(30, 20, smallest=2) == 2   # every 2nd unless zoomed all the way in
+
+
+def test_every_label_only_at_the_closest_zoom(renderer):
+    from renderer import MAX_ZOOM
+    def column_gap():
+        columns, _ = renderer.coordinate_labels()
+        return columns[1][1] - columns[0][1]
+    renderer.zoom_by(2.0)
+    settle(renderer, 1.0)
+    assert column_gap() >= 2 * renderer.tile_w - 1          # every 2nd column
+    renderer.zoom_by(MAX_ZOOM)
+    settle(renderer, 1.0)
+    assert abs(column_gap() - renderer.tile_w) <= 1         # every column
 
 
 def test_bands_lie_along_the_top_and_left_of_the_map_in_view(renderer):

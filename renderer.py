@@ -47,10 +47,13 @@ def column_label(x: int) -> str:
     return name
 
 
-def label_step(spacing: float, label_size: float) -> int:
-    """Label every n-th tile (1, 2, 5, 10, ...) so labels spaced `spacing` apart never overlap."""
+def label_step(spacing: float, label_size: float, smallest: int = 1) -> int:
+    """
+    Label every n-th tile (1, 2, 5, 10, ...) so labels spaced `spacing` apart never overlap,
+    and at least every `smallest`-th tile.
+    """
     for n in (1, 2, 5, 10, 20, 50, 100):
-        if n * spacing >= label_size:
+        if n >= smallest and n * spacing >= label_size:
             return n
     return 100
 FOV_COLOR = (66, 133, 244, 100)       # view cone, like the beam on Google Maps' location dot
@@ -720,7 +723,7 @@ class Renderer:
         """
         The coordinate labels in view, as (columns, rows): lists of (text, screen position along
         the edge), each over the middle of its column or row. Every column or row is labelled
-        when there's room, else every 2nd, 5th, 10th, ... so the labels never overlap. Labels
+        at the closest zoom, else every 2nd, 5th, 10th, ... so the labels never overlap. Labels
         that would land in the top-left corner, where the two bands meet, are left out.
         """
         view, t, u = self.view_rect, self.tile_w, self.ui_scale
@@ -729,7 +732,9 @@ class Renderer:
         gap = COORD_MIN_GAP * u
         columns, rows = [], []
         widest = font.size(column_label(self.map_width - 1))[0]
-        step = label_step(t, widest + gap)
+        # Every 2nd column and row, so it doesn't look cluttered; every one only at the closest zoom.
+        smallest = 1 if self.zoom >= MAX_ZOOM * 0.99 else 2
+        step = label_step(t, widest + gap, smallest)
         first = max(0, math.floor((view.left - self.map_x_offset) / t))
         last = min(self.map_width - 1, math.ceil((view.right - self.map_x_offset) / t))
         for x in range(first - first % step, last + 1, step):
@@ -737,7 +742,7 @@ class Renderer:
             half = font.size(column_label(x))[0] / 2
             if side.right + half <= cx and cx + half <= view.right:
                 columns.append((column_label(x), cx))
-        step = label_step(t, font.get_height() + gap / 2)
+        step = label_step(t, font.get_height() + gap / 2, smallest)
         first = max(0, math.floor((view.top - self.map_y_offset) / t))
         last = min(self.map_height - 1, math.ceil((view.bottom - self.map_y_offset) / t))
         half = font.get_height() / 2

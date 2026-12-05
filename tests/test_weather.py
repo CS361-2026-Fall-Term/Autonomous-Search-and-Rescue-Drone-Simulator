@@ -271,3 +271,23 @@ def test_no_weather_until_the_map_shows():
     finally:
         r.close()
         pygame.quit()
+
+
+
+def test_weather_picker_thumb_slides_to_the_choice():
+    import pygame
+    from tests.test_person_types import make_panel
+    panel = make_panel()
+    surface = pygame.Surface(panel.rect.size)
+    panel._draw_landscape(surface)                            # thumb starts on Clear
+    start, end = panel.weather_rects["CLEAR"].x, panel.weather_rects["NIGHT"].x
+    assert panel._weather_thumb_x == start
+    panel.weather = "NIGHT"
+    panel._weather_clock = pygame.time.get_ticks() / 1000 - 0.03
+    panel._draw_landscape(surface)
+    assert start < panel._weather_thumb_x < end                # part of the way there
+    panel._weather_clock = pygame.time.get_ticks() / 1000 - 0.1
+    for _ in range(10):
+        panel._weather_clock -= 0.1
+        panel._draw_landscape(surface)
+    assert panel._weather_thumb_x == end                       # and settles on Night
