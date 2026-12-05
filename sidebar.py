@@ -37,7 +37,7 @@ MIN_HEIGHT = 728               # points: the panel's controls need this much hei
 
 # Landscape choices on the setup screen (shown where the map layers go once the mission starts).
 COVER_OPTIONS = [("FOREST", "Forest"), ("MIXED", "Mixed"), ("PLAINS", "Plains")]
-LANDSCAPE_SWITCHES = [("fields", "Mud fields"), ("trails", "Hiking trails")]
+LANDSCAPE_SWITCHES = [("fields", "Dirt and Mud"), ("trails", "Hiking trails")]
 
 LAYERS = [                     # (view name, key, label), in key order
     ("elevation", "1", "Elevation colors"),

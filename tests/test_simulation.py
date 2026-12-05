@@ -763,8 +763,9 @@ def test_nothing_is_placed_right_next_to_the_launch_point():
     for seed in range(5):
         sim = make_full_size_sim(seed)
         sim.post_lkp_setup((25, 20))
+        sx, sy = sim.start          # (25, 20), or the nearest tile it can launch from if that's a peak
         for (x, y) in sim.mission.objects:
-            assert max(abs(x - 25), abs(y - 20)) > 5
+            assert max(abs(x - sx), abs(y - sy)) > 5
 
 
 def test_summary_is_titled_and_names_the_person_type():
@@ -793,7 +794,6 @@ def test_undiscovered_objects_are_hidden_at_start():
     assert renderer.show_hidden_objects is False
     renderer.close()
     pygame.quit()
-
 
 
 # --- Clicking somewhere the drone can't go ---

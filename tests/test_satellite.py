@@ -212,3 +212,38 @@ def test_taller_trees_have_wider_crowns():
     short = satellite.crown_heights(density, rng(), size=np.zeros((60, 60)))
     tall = satellite.crown_heights(density, rng(), size=np.ones((60, 60)))
     assert (tall > 0).mean() > (short > 0).mean()
+
+
+# --- Sharper picture, zigzag trails ---
+
+def test_a_trail_zigzags_where_it_swings_and_runs_straight_where_it_doesnt():
+    path = [(x, 3) for x in range(8)]
+    nudge = np.zeros((7, 8, 2))
+    straight = satellite.trail_points(path, nudge, np.zeros((7, 8)), 7, 8)
+    zigzag = satellite.trail_points(path, nudge, np.ones((7, 8)), 7, 8)
+    assert np.allclose(straight[:, 1], 3.5)                         # no sideways swing at all
+    sides = np.sign(zigzag[1:-1, 1] - 3.5)
+    assert (sides[1:] == -sides[:-1]).all()                         # left, right, left, ...
+    assert np.abs(zigzag[1:-1, 1] - 3.5).min() > 0.3
+
+
+def test_trails_sharing_tiles_share_one_path_either_way():
+    path = [(1, 1), (2, 2), (3, 3), (4, 3), (5, 3)]
+    nudge = np.random.default_rng(0).uniform(-0.1, 0.1, (6, 6, 2))
+    swing = np.ones((6, 6))
+    there = satellite.trail_points(path, nudge, swing, 6, 6)
+    back = satellite.trail_points(path[::-1], nudge, swing, 6, 6)[::-1]
+    assert np.allclose(there, back)
+
+
+def test_sharpening_crisps_up_edges():
+    codes = [[TREE] * 4 + [EMPTY] * 4 for _ in range(6)]
+    sharp = bake_tiles(codes).astype(float)
+    old = satellite.SHARPEN
+    satellite.SHARPEN = 0
+    try:
+        soft = bake_tiles(codes).astype(float)
+    finally:
+        satellite.SHARPEN = old
+    edges = lambda img: np.abs(np.diff(img.mean(axis=2), axis=1)).mean()
+    assert edges(sharp) > edges(soft) * 1.2

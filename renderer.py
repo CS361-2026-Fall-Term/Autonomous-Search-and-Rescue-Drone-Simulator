@@ -29,6 +29,29 @@ GOOGLE_BLUE = (26, 115, 232)
 GOOGLE_RED = (234, 67, 53)
 GOOGLE_YELLOW = (251, 188, 4)
 WHITE = (255, 255, 255)
+COORD_STRIP = (0, 0, 0, 115)          # see-through black band along the map's edges, under the labels
+COORD_TEXT = (240, 242, 245)
+COORD_ON = (26, 115, 232)             # the coordinates button's icon while they're shown
+COORD_FONT = (9, 16)                  # smallest and largest label size (points): bigger as you zoom in
+COORD_FONT_PER_TILE = 0.55            # label size as a share of a tile, between those limits
+COORD_MIN_GAP = 6                     # points of space kept between neighbouring labels
+
+
+def column_label(x: int) -> str:
+    """Spreadsheet-style column name for tile column x: 0 -> A, 25 -> Z, 26 -> AA, 27 -> AB, ..."""
+    n, name = x + 1, ""
+    while n:
+        n, r = divmod(n - 1, 26)
+        name = chr(ord("A") + r) + name
+    return name
+
+
+def label_step(spacing: float, label_size: float) -> int:
+    """Label every n-th tile (1, 2, 5, 10, ...) so labels spaced `spacing` apart never overlap."""
+    for n in (1, 2, 5, 10, 20, 50, 100):
+        if n * spacing >= label_size:
+            return n
+    return 100
 FOV_COLOR = (66, 133, 244, 100)       # view cone, like the beam on Google Maps' location dot
 SELECT_COLOR = GOOGLE_BLUE            # area being dragged
 TARGET_COLOR = GOOGLE_RED             # current operator target
@@ -59,8 +82,10 @@ ZOOM_SMOOTHING = 0.09           # seconds; zoom glides to its new level instead 
 WHEEL_ZOOM_STEP = 1.25          # zoom factor per mouse-wheel notch
 BUTTON_ZOOM_STEP = 2.0          # zoom factor per click on + or -
 CAMERA_SETTLE = 0.15            # seconds the view must be still before the map is redrawn at full quality
-DETAIL_PIXELS = 2_000_000       # the map picture is painted this big (about), so zooming in stays sharp
-DETAIL_TILE_RANGE = (8, 40)     # pixels per tile in that picture, smallest and largest
+DETAIL_PIXELS = 3_000_000       # the map picture is painted this big (about), so zooming in stays sharp
+DETAIL_TILE_RANGE = (8, 48)     # pixels per tile in that picture, smallest and largest
+PREVIEW_SHARE = 0.45            # a quick, smaller picture (this share of the detail per tile) shows first
+PREVIEW_FADE = 1.5              # seconds: the full-detail picture fades in over the preview
 SEARCHED_DETAIL = 4             # pixels per tile the searched-area mask is drawn at before smoothing
 SEARCHED_SOFTNESS = 2           # blur radius in those pixels: rounds off the tile steps at the edge
 
@@ -116,6 +141,9 @@ class Renderer:
         self.probability_map = None   # set by game.py once the last known position is picked
         self.p_max = None
         self.show_hidden_objects = False  # Debug button: show objects the drone hasn't found yet (off at start)
+        self.show_coords = True           # letters along the top, numbers down the side (G or the A1 button)
+        self._coord_fonts = {}            # label size -> font
+        self._coord_labels = {}           # (text, size) -> rendered label, kept between frames
         self.views = {name: name in VIEWS_ON_AT_START for name in VIEWS}
 
         self.hovered = None    # tile under the mouse, set in update()
@@ -130,8 +158,11 @@ class Renderer:
         self._satellite_key = None
         self._backdrop = None         # whole window: panel, map, and any tint or contour layer
         self._backdrop_key = None
+        # One painter: a quick preview of each new map first, then the full-detail picture.
         self._painter = ThreadPoolExecutor(max_workers=1) if background_bake else None
-        self._pending = None          # (satellite key, future) while a map is being painted
+        self._pending = None          # (satellite key, preview future, full future) while nothing shows yet
+        self._refining = None         # (satellite key, full future) while the preview shows
+        self._fade = None             # (old map view, start time) while the full picture fades in
         self._composite = None        # whole map at full detail with its tint and contour layers
         self._composite_key = None
         self._static = None           # panel background and surround (they don't move with the map)
@@ -206,6 +237,8 @@ class Renderer:
         self.zoom_in_rect = pygame.Rect(0, 0, round(40 * u), round(40 * u))
         self.zoom_in_rect.topright = (area.right - round(16 * u), area.top + round(16 * u))
         self.zoom_out_rect = self.zoom_in_rect.move(0, self.zoom_in_rect.height)
+        self.coords_rect = self.zoom_in_rect.move(0, 2 * self.zoom_in_rect.height + round(10 * u))
+        self.coords_button_font = make_font(round(12 * u), medium=True)
 
         self.line_w = max(1, round(self.ui_scale))
         self._icon_tile = None
@@ -323,6 +356,13 @@ class Renderer:
         if self.views[name] and name in EXCLUSIVE_VIEWS:
             self.views[EXCLUSIVE_VIEWS[name]] = False
 
+    def toggle_coords(self):
+        """Show or hide the coordinate labels along the map's edges."""
+        self.show_coords = not self.show_coords
+
+    def coords_button_at(self, pos: tuple) -> bool:
+        return self.coords_rect.collidepoint(pos)
+
     def toggle_debug(self):
         self.show_hidden_objects = not self.show_hidden_objects
 
@@ -373,6 +413,15 @@ class Renderer:
 
     def draw(self, sim, selecting, select_end, lkp=False):
         self.screen.blit(self._get_backdrop(sim.terrain), (0, 0))
+        if self._fade is not None:                 # the preview fading out over the full picture
+            old, start = self._fade
+            done = (time.perf_counter() - start) / PREVIEW_FADE
+            if done >= 1:
+                self._fade = None
+            else:
+                eased = done * done * (3 - 2 * done)      # starts and ends gently, no sudden jump
+                old.set_alpha(round(255 * (1 - eased)))
+                self.screen.blit(old, self.view_rect, self.view_rect)
 
         self.screen.set_clip(self.view_rect)   # zoomed in, the map runs past the window: keep it off the panel
         if sim.mission:
@@ -394,7 +443,10 @@ class Renderer:
         if self.hovered is not None:
             pygame.draw.rect(self.screen, HOVER_COLOR, self.tile_rect(self.hovered), 1)
         self.screen.set_clip(None)
+        if self.show_coords:
+            self._draw_coordinates()
         self._draw_zoom_control()
+        self._draw_coords_button()
         self._draw_notice(sim)
 
         self.panel.draw(self.screen, None if lkp else sim.status(), self.fps, sim.paused,
@@ -416,6 +468,8 @@ class Renderer:
         screen: quickly while zooming or dragging, smoothly once the view is still.
         """
         satellite_key = (id(terrain), terrain.version, id(terrain.terrain), self.detail_tile)
+        if self._refining is not None:
+            self._finish_refining(satellite_key)
         if satellite_key != self._satellite_key and not self._paint_satellite(terrain, satellite_key):
             return self._placeholder_backdrop()
 
@@ -426,7 +480,8 @@ class Renderer:
                self.tile_w, quality)
         if key != self._backdrop_key:
             backdrop = static.copy()
-            self._blit_map_layer(backdrop, composite, self.detail_tile, smooth=quality == "smooth")
+            self._blit_map_layer(backdrop, composite, composite.get_width() / self.map_width,
+                                 smooth=quality == "smooth")
             backdrop.set_clip(self.map_area)   # zoomed in, the map's edge can be under the panel: don't draw it there
             pygame.draw.rect(backdrop, (0, 0, 0), self.map_rect.inflate(2, 2), 1)   # thin edge around the map
             backdrop.set_clip(None)
@@ -493,26 +548,64 @@ class Renderer:
 
     def _paint_satellite(self, terrain, key) -> bool:
         """
-        Make the satellite picture for key. Returns False if it is still being
-        painted on the worker thread (try again next frame).
+        Make the satellite picture for key. Returns False if nothing can be shown yet.
+        On the worker thread, a quick, smaller preview is painted first and shows as soon as
+        it's ready (in about a fifth of the time); the full-detail picture is painted next and
+        replaces it when that's done (see _finish_refining).
         """
         if self._painter is None:
-            result = paint_map(terrain.terrain, terrain.elevation, terrain.moisture,
-                               self.detail_tile, terrain.texture_seed,
-                               getattr(terrain, "tree_height", None) or None, getattr(terrain, "trails", None))
-        else:
-            if self._pending is None or self._pending[0] != key:
-                tree_height = getattr(terrain, "tree_height", None)
-                snapshot = (np.array(terrain.terrain), np.array(terrain.elevation),
-                            np.array(terrain.moisture), self.detail_tile, terrain.texture_seed,
-                            np.array(tree_height) if tree_height else None,
-                            [list(path) for path in getattr(terrain, "trails", None) or []])
-                self._pending = (key, self._painter.submit(paint_map, *snapshot))
-            if not self._pending[1].done():
-                return False
-            result = self._pending[1].result()
+            self._install_picture(paint_map(terrain.terrain, terrain.elevation, terrain.moisture,
+                                            self.detail_tile, terrain.texture_seed,
+                                            getattr(terrain, "tree_height", None) or None,
+                                            getattr(terrain, "trails", None)), key)
+            return True
+        if self._pending is None or self._pending[0] != key:
+            self._cancel_painting()
+            tree_height = getattr(terrain, "tree_height", None)
+            grids = (np.array(terrain.terrain), np.array(terrain.elevation), np.array(terrain.moisture))
+            extras = (terrain.texture_seed, np.array(tree_height) if tree_height else None,
+                      [list(path) for path in getattr(terrain, "trails", None) or []])
+            preview_tile = max(DETAIL_TILE_RANGE[0], round(self.detail_tile * PREVIEW_SHARE))
+            preview = (self._painter.submit(paint_map, *grids, preview_tile, *extras)
+                       if preview_tile < self.detail_tile else None)
+            full = self._painter.submit(paint_map, *grids, self.detail_tile, *extras)
+            self._pending = (key, preview, full)
+        _, preview, full = self._pending
+        if full.done():
             self._pending = None
+            self._install_picture(full.result(), key)
+            return True
+        if preview is not None and preview.done():
+            self._pending = None
+            self._refining = (key, full)
+            self._install_picture(preview.result(), key)
+            return True
+        return False
 
+    def _finish_refining(self, key):
+        """Swap the full-detail picture in for the preview once it's painted (or drop it if the map changed)."""
+        refining_key, full = self._refining
+        if refining_key != key:
+            full.cancel()
+            self._refining = None
+        elif full.done():
+            self._refining = None
+            if self._backdrop is not None:
+                self._fade = (self._backdrop.copy(), time.perf_counter())
+            self._install_picture(full.result(), key)
+
+    def _cancel_painting(self):
+        """Stop waiting for pictures of a map that's been replaced (a job already running still finishes)."""
+        jobs = list(self._pending[1:]) if self._pending else []
+        if self._refining:
+            jobs.append(self._refining[1])
+        for job in jobs:
+            if job is not None:
+                job.cancel()
+        self._pending = self._refining = None
+
+    def _install_picture(self, result, key):
+        """Use a painted (rgb, contour alpha) picture as the map, and redraw everything made from it."""
         rgb, alpha = result
         self._satellite = pygame.surfarray.make_surface(rgb.swapaxes(0, 1)).convert()
         self._contours = pygame.Surface(self._satellite.get_size(), pygame.SRCALPHA)
@@ -522,7 +615,6 @@ class Renderer:
         self._composite_key = None
         self._static_key = None
         self._backdrop_key = None
-        return True
 
     def _placeholder_backdrop(self) -> pygame.Surface:
         """Shown while a new map is being painted: the panel and "Loading map…"."""
@@ -582,6 +674,112 @@ class Renderer:
         card.blit(label, label.get_rect(center=card.get_rect().center))
         card.set_alpha(round(255 * min(1.0, left / 0.4)))   # fades over the last 0.4 s
         self.screen.blit(card, box)
+
+    def coord_font_size(self) -> int:
+        """Label size for the current tile size: small on a big map, growing as you zoom in."""
+        u = self.ui_scale
+        return round(max(COORD_FONT[0] * u, min(COORD_FONT[1] * u, COORD_FONT_PER_TILE * self.tile_w)))
+
+    def _coord_font(self, size: int) -> pygame.font.Font:
+        font = self._coord_fonts.get(size)
+        if font is None:
+            font = self._coord_fonts[size] = make_font(size, medium=True)
+        return font
+
+    def _coord_label(self, text: str, size: int) -> pygame.Surface:
+        label = self._coord_labels.get((text, size))
+        if label is None:
+            if len(self._coord_labels) > 2000:            # sizes change with zoom: don't keep them all
+                self._coord_labels.clear()
+            label = self._coord_labels[(text, size)] = self._coord_font(size).render(text, True, COORD_TEXT)
+        return label
+
+    def coordinate_bands(self) -> tuple:
+        """(top band, side band) rects: see-through strips along the top and left of the map in view."""
+        view, u = self.view_rect, self.ui_scale
+        font = self._coord_font(self.coord_font_size())
+        top_h = font.get_height() + round(6 * u)
+        side_w = font.size(str(self.map_height))[0] + round(10 * u)
+        top = pygame.Rect(view.left, view.top, view.width, top_h)
+        side = pygame.Rect(view.left, view.top + top_h, side_w, max(0, view.height - top_h))
+        return top, side
+
+    def coordinate_labels(self) -> tuple:
+        """
+        The coordinate labels in view, as (columns, rows): lists of (text, screen position along
+        the edge), each over the middle of its column or row. Every column or row is labelled
+        when there's room, else every 2nd, 5th, 10th, ... so the labels never overlap. Labels
+        that would land in the top-left corner, where the two bands meet, are left out.
+        """
+        view, t, u = self.view_rect, self.tile_w, self.ui_scale
+        font = self._coord_font(self.coord_font_size())
+        top, side = self.coordinate_bands()
+        gap = COORD_MIN_GAP * u
+        columns, rows = [], []
+        widest = font.size(column_label(self.map_width - 1))[0]
+        step = label_step(t, widest + gap)
+        first = max(0, math.floor((view.left - self.map_x_offset) / t))
+        last = min(self.map_width - 1, math.ceil((view.right - self.map_x_offset) / t))
+        for x in range(first - first % step, last + 1, step):
+            cx = round(self.map_x_offset + (x + 0.5) * t)
+            half = font.size(column_label(x))[0] / 2
+            if side.right + half <= cx and cx + half <= view.right:
+                columns.append((column_label(x), cx))
+        step = label_step(t, font.get_height() + gap / 2)
+        first = max(0, math.floor((view.top - self.map_y_offset) / t))
+        last = min(self.map_height - 1, math.ceil((view.bottom - self.map_y_offset) / t))
+        half = font.get_height() / 2
+        for y in range(first, last + 1):
+            if y and (y + 1) % step:                 # 1, then every step-th row: 5, 10, ... or 2, 4, ...
+                continue
+            cy = round(self.map_y_offset + (y + 0.5) * t)
+            if top.bottom + half <= cy and cy + half <= view.bottom:
+                rows.append((str(y + 1), cy))
+        return columns, rows
+
+    def _draw_coordinates(self):
+        """
+        Column letters along the top of the map and row numbers down its left side, on
+        see-through black bands at the edges of the view. The labels slide, spread out and
+        grow with the map when it's moved or zoomed (see coordinate_labels).
+        """
+        view, u = self.view_rect, self.ui_scale
+        if view.width <= 0 or view.height <= 0:
+            return
+        top, side = self.coordinate_bands()
+        for rect in (top, side):
+            if rect.width > 0 and rect.height > 0:
+                band = pygame.Surface(rect.size, pygame.SRCALPHA)
+                band.fill(COORD_STRIP)
+                self.screen.blit(band, rect)
+        size = self.coord_font_size()
+        tick, line = max(2, round(3 * u)), max(1, round(u))
+        columns, rows = self.coordinate_labels()
+        for text, cx in columns:
+            label = self._coord_label(text, size)
+            self.screen.blit(label, label.get_rect(center=(cx, top.centery)))
+            pygame.draw.line(self.screen, COORD_TEXT, (cx, top.bottom), (cx, top.bottom + tick - 1), line)
+        for text, cy in rows:
+            label = self._coord_label(text, size)
+            self.screen.blit(label, label.get_rect(center=(side.centerx, cy)))
+            pygame.draw.line(self.screen, COORD_TEXT, (side.right, cy), (side.right + tick - 1, cy), line)
+
+    def _draw_coords_button(self):
+        """White rounded button under the zoom buttons, marked "A1"; blue while coordinates show."""
+        u = self.ui_scale
+        box, radius = self.coords_rect, round(8 * u)
+        shade = pygame.Surface(box.size, pygame.SRCALPHA)
+        pygame.draw.rect(shade, (0, 0, 0, 60), shade.get_rect(), border_radius=radius)
+        self.screen.blit(shade, box.move(0, round(2 * u)).topleft)
+        pygame.draw.rect(self.screen, WHITE, box, border_radius=radius)
+        if box.collidepoint(self.mouse_pos):
+            pygame.draw.rect(self.screen, (241, 243, 244), box.inflate(-round(6 * u), -round(6 * u)),
+                             border_radius=round(6 * u))
+        color = COORD_ON if self.show_coords else (60, 64, 67)
+        text = self.coords_button_font.render("A1", True, color)
+        self.screen.blit(text, text.get_rect(center=box.center))
+        pygame.draw.rect(self.screen, (218, 220, 224), box, max(1, round(u)), border_radius=radius)    
+
 
     def _draw_zoom_control(self):
         """+ and - buttons stacked in one rounded white box, like Google Maps."""
@@ -658,7 +856,7 @@ class Renderer:
                     (self.map_width * d, self.map_height * d))
             picture = small
             self._searched_cache = (key, picture)
-        self._blit_map_layer(self.screen, picture, SEARCHED_DETAIL, smooth=not self.camera_moving)
+            self._blit_map_layer(self.screen, picture, SEARCHED_DETAIL, smooth=not self.camera_moving)
 
     def _fill_tiles(self, cells, color: tuple, outline: bool = True):
         """Shade tiles with a see-through color, optionally with a solid edge."""
