@@ -1,0 +1,132 @@
+"""Weather: rain, fog and night drawn over the map, chosen on the setup screen, and how they change the search."""
+
+import numpy as np
+import pytest
+
+from mission import Mission
+from target_identifier import (EMPTY, TREE, WEATHER_EFFECTS, get_visibility, weather_effects,
+                               IDENTIFY_THRESHOLD, DETECT_THRESHOLD)
+from weather import WEATHERS, next_weather, tileable_noise
+
+
+# --- Choosing the weather ---
+
+def test_w_cycles_through_every_weather():
+    seen = ["CLEAR"]
+    for _ in range(4):
+        seen.append(next_weather(seen[-1]))
+    assert seen == ["CLEAR", "RAIN", "FOG", "NIGHT", "CLEAR"]
+    assert next_weather("SOMETHING ELSE") == "CLEAR"
+
+
+def test_setup_panel_has_weather_buttons():
+    from tests.test_person_types import make_panel
+    panel = make_panel()
+    assert panel.weather == "CLEAR"
+    assert panel.handle_setup_click(panel.weather_rects["FOG"].center)
+    assert panel.weather == "FOG"
+    for rect in panel.weather_rects.values():
+        assert panel.landscape_area.contains(rect)              # fits where the map layers go
+
+
+def test_changing_the_weather_keeps_the_map():
+    from simulation import Simulation
+    sim = Simulation(30, 30, seed=2, log=lambda *_: None)
+    before = [row[:] for row in sim.terrain.terrain]
+    sim.set_weather("NIGHT")
+    assert sim.weather == "NIGHT" and sim.terrain.terrain == before
+
+
+# --- What the drone can see ---
+
+def test_every_weather_has_effects_and_clear_changes_nothing():
+    assert set(WEATHER_EFFECTS) == set(WEATHERS)
+    assert weather_effects("CLEAR") == (5, 1.0)
+    for weather in ("RAIN", "FOG", "NIGHT"):
+        depth, clarity = weather_effects(weather)
+        assert depth <= 5 and clarity < 1
+
+
+def test_bad_weather_makes_people_under_trees_harder_to_make_out():
+    grid = [[EMPTY] * 7 for _ in range(7)]
+    grid[2][3] = TREE                                           # one tree between the drone and (3, 1)
+    clear = get_visibility(grid, (3, 3), (3, 1), "N")
+    rainy = get_visibility(grid, (3, 3), (3, 1), "N", clarity=weather_effects("RAIN")[1])
+    assert rainy < clear
+    night = get_visibility(grid, (3, 3), (3, 1), "N", clarity=weather_effects("NIGHT")[1])
+    assert DETECT_THRESHOLD <= night < IDENTIFY_THRESHOLD       # spotted, but it has to fly over to check
+
+
+def test_open_ground_is_still_identified_in_any_weather():
+    grid = [[EMPTY] * 7 for _ in range(7)]
+    for weather in WEATHERS:
+        assert get_visibility(grid, (3, 3), (3, 1), "N", clarity=weather_effects(weather)[1]) >= IDENTIFY_THRESHOLD
+
+
+def test_fog_shortens_the_camera_cone():
+    grid = [[EMPTY] * 15 for _ in range(15)]
+    clear, fog = Mission(grid, {}), Mission(grid, {}, weather="FOG")
+    clear.look((7, 2))
+    fog.look((7, 2))
+    assert len(fog.last_fov) < len(clear.last_fov)
+    assert max(y for _, y in fog.last_fov) - 2 <= weather_effects("FOG")[0]
+
+
+def test_weather_can_change_mid_mission():
+    grid = [[EMPTY] * 15 for _ in range(15)]
+    mission = Mission(grid, {})
+    mission.set_weather("NIGHT")
+    assert (mission.view_depth, mission.clarity) == weather_effects("NIGHT")
+
+
+def test_a_person_right_below_is_always_found():
+    grid = [[TREE] * 5 for _ in range(5)]
+    for weather in WEATHERS:
+        mission = Mission(grid, {(2, 2): "PERSON"}, weather=weather)
+        assert mission.look((2, 2)) == ("found", (2, 2))
+
+
+# --- Drawing ---
+
+def test_fog_pattern_repeats_without_a_seam():
+    noise = tileable_noise(64, (2, 4, 8), np.random.default_rng(0))
+    assert noise.min() >= 0 and noise.max() <= 1
+    # The last row and column lead smoothly back into the first.
+    assert np.abs(noise[0] - noise[-1]).max() < 0.1
+    assert np.abs(noise[:, 0] - noise[:, -1]).max() < 0.1
+
+
+@pytest.mark.parametrize("weather", WEATHERS)
+def test_each_weather_draws_and_changes_the_map(weather):
+    import pygame
+    from renderer import Renderer
+    from simulation import Simulation
+    pygame.init()
+    screen = pygame.display.set_mode((1000, 700))
+    r = Renderer(screen, 30, 24, 250)
+    sim = Simulation(30, 24, seed=4, log=lambda *_: None)
+    sim.post_lkp_setup((15, 12))
+    try:
+        sim.set_weather("CLEAR")
+        for _ in range(3):
+            r.update(1 / 60, (0, 0))
+            r.draw(sim, None, None)
+        clear = pygame.surfarray.array3d(screen.subsurface(r.view_rect)).astype(int)
+        sim.set_weather(weather)
+        for _ in range(3):
+            sim.update(1 / 60)
+            r.update(1 / 60, (0, 0))
+            r.draw(sim, None, None)
+        now = pygame.surfarray.array3d(screen.subsurface(r.view_rect)).astype(int)
+        changed = np.abs(now - clear).mean()
+        if weather == "CLEAR":
+            assert changed < 3                                  # only the drone moved a little
+        else:
+            assert changed > 5
+        if weather == "NIGHT":
+            assert now.mean() < clear.mean() * 0.6              # dark
+        if weather == "FOG":
+            assert now.mean() > clear.mean()                    # pale
+    finally:
+        r.close()
+        pygame.quit()

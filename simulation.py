@@ -194,7 +194,8 @@ class Simulation:
                                               for y, row in enumerate(spawn)])
         else:
             self.probability_map = build_probability_map(terrain.terrain, terrain.elevation, self.lkp)
-        self.mission = Mission(self.terrain.terrain, objects, probability=self.probability_map)
+        self.mission = Mission(self.terrain.terrain, objects, probability=self.probability_map,
+                               weather=self.weather)
         self.log(f"Objects placed: {objects}")
 
         self.drone.angle = HEADING_ANGLES[self.mission.heading]   # new mission: face the start heading
