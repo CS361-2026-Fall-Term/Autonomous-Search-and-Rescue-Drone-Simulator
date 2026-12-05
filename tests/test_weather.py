@@ -166,3 +166,87 @@ def test_fog_thins_out_zoomed_in():
         zoom = 3.0
     assert zoom_share(Zoomed()) == 1.0
     assert FOG_ZOOMED_IN < 0.5
+
+
+
+def test_night_light_follows_the_drawn_cone_with_soft_edges():
+    import pygame
+    from renderer import Renderer
+    from simulation import Simulation
+    from weather import NIGHT_DARK
+    pygame.init()
+    screen = pygame.display.set_mode((1000, 700))
+    r = Renderer(screen, 30, 24, 250)
+    sim = Simulation(30, 24, seed=4, log=lambda *_: None)
+    sim.post_lkp_setup((15, 12))
+    sim.set_weather("NIGHT")
+    try:
+        for _ in range(5):
+            sim.update(1 / 60)
+            r.update(1 / 60, (0, 0))
+            r.draw(sim, None, None)
+        assert r.cone_view is not None                           # the smooth cone the map shades
+        light, _ = r.weather_layer._cone_light(r)
+        alpha = pygame.surfarray.array_alpha(light)
+        assert alpha.min() < NIGHT_DARK[3] / 2                   # well lit in the cone
+        assert alpha.max() == NIGHT_DARK[3]                      # dark around it
+        assert len(np.unique(alpha)) > 30                        # a soft edge, not square tiles
+    finally:
+        r.close()
+        pygame.quit()
+
+
+
+def test_at_night_the_light_replaces_the_blue_cone(monkeypatch):
+    import pygame
+    import renderer
+    from renderer import Renderer
+    from simulation import Simulation
+    pygame.init()
+    screen = pygame.display.set_mode((1000, 700))
+    r = Renderer(screen, 30, 24, 250)
+    sim = Simulation(30, 24, seed=4, log=lambda *_: None)
+    sim.post_lkp_setup((15, 12))
+    monkeypatch.setattr(renderer, "FOV_COLOR", (255, 0, 0, 255))     # a solid red cone, easy to spot
+    try:
+        def brightest_cone_spot(weather):
+            sim.set_weather(weather)
+            for _ in range(20):
+                r.update(1 / 60, (0, 0))
+                r.draw(sim, None, None)
+            block, corner, size = r.cone_view                   # still worked out at night, for the light
+            rows, cols = np.mgrid[0:block.shape[0], 0:block.shape[1]]
+            xs = corner[0] + (cols + 0.5) / block.shape[1] * size[0]
+            ys = corner[1] + (rows + 0.5) / block.shape[0] * size[1]
+            drone_x, drone_y = r.tile_center(sim.drone_draw_pos())
+            # A well-lit point a few tiles out, clear of the drone's picture.
+            away = np.hypot(xs - drone_x, ys - drone_y) * (block > 0.4 * block.max())
+            row, col = np.unravel_index(np.argmax(away), block.shape)
+            x, y = round(xs[row, col]), round(ys[row, col])
+            spot = pygame.surfarray.array3d(screen)[x - 2:x + 3, y - 2:y + 3].astype(int)
+            return (spot[..., 0] - spot[..., 1]).mean()        # how much redder than green
+        shaded, lit = brightest_cone_spot("CLEAR"), brightest_cone_spot("NIGHT")
+        assert shaded > 80 and lit < shaded - 60                 # no shaded cone at night: the light is the cone
+    finally:
+        r.close()
+        pygame.quit()
+
+
+def test_no_weather_until_the_map_shows():
+    import pygame
+    from renderer import Renderer
+    from simulation import Simulation
+    pygame.init()
+    screen = pygame.display.set_mode((1000, 700))
+    r = Renderer(screen, 30, 24, 250)
+    sim = Simulation(30, 24, seed=4, log=lambda *_: None)
+    sim.set_weather("NIGHT")
+    try:
+        r._paint_satellite = lambda *_: False                    # the map picture isn't painted yet
+        r.draw(sim, None, None, lkp=True)                        # so "Loading map…" shows
+        assert not r.map_shown
+        loading = pygame.surfarray.array3d(screen.subsurface(r.view_rect)).astype(int)
+        assert loading.mean() > 20                               # not darkened by night
+    finally:
+        r.close()
+        pygame.quit()

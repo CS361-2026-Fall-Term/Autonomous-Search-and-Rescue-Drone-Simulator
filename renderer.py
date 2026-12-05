@@ -152,6 +152,7 @@ class Renderer:
         self.fps = 0.0         # game.py puts the FPS here so we can show it
         self.mouse_pos = (0, 0)
         self.cone_shade = None   # cone brightness over the map, CONE_DETAIL points per tile, eased over time
+        self.cone_view = None    # (brightness block, screen corner, screen size) of the cone this frame, for night lights
 
         # PBI-10: the map is painted once and saved here. Painted again only when it changes.
         self._satellite = None        # satellite picture of the current map
@@ -165,6 +166,7 @@ class Renderer:
         self._refining = None         # (satellite key, full future) while the preview shows
         self._fade = None             # (old map view, start time) while the full picture fades in
         self.weather_layer = WeatherLayer()   # rain, fog or night drawn over the map
+        self.map_shown = False                # False while "Loading map…" shows: no weather until the map is there
         self._composite = None        # whole map at full detail with its tint and contour layers
         self._composite_key = None
         self._static = None           # panel background and surround (they don't move with the map)
@@ -439,7 +441,7 @@ class Renderer:
             if sim.mission_summary is not None:
                 self._draw_traveled_path(sim.mission_summary["traveled_path"])
             self._draw_objects(sim.mission)
-        weather = getattr(sim, "weather", "CLEAR")
+        weather = getattr(sim, "weather", "CLEAR") if self.map_shown else "CLEAR"   # none until the map shows
         self.weather_layer.draw_ground(self.screen, self, sim, weather)   # under the drone
         if sim.mission:
             self._draw_drone(sim)
@@ -478,7 +480,9 @@ class Renderer:
         if self._refining is not None:
             self._finish_refining(satellite_key)
         if satellite_key != self._satellite_key and not self._paint_satellite(terrain, satellite_key):
+            self.map_shown = False
             return self._placeholder_backdrop()
+        self.map_shown = True
 
         composite = self._get_composite(terrain, satellite_key)
         static = self._get_static(satellite_key)
@@ -905,27 +909,34 @@ class Renderer:
         bottom = min(terrain.height, int(pos[1]) + reach + 2)
         target = np.zeros(shape)
         target[top * d:bottom * d, left * d:right * d] = cone_field(
-            pos, sim.drone.angle, left, top, right - left, bottom - top, d)
+            pos, sim.drone.angle, left, top, right - left, bottom - top, d,
+            depth=getattr(sim.mission, "view_depth", 5))     # shorter in fog and at night
 
-        shade = fade_field(self.cone_shade, target, self.frame_dt)
+        night = getattr(sim, "weather", "CLEAR") == "NIGHT" and self.map_shown
+        # At night the drone's light is the cone: it follows the drone exactly, without the fading trail.
+        shade = target if night else fade_field(self.cone_shade, target, self.frame_dt)
         shade[shade < 0.004] = 0.0
         self.cone_shade = shade
 
         rows = np.flatnonzero(shade.any(axis=1))
         cols = np.flatnonzero(shade.any(axis=0))
+        self.cone_view = None
         if not len(rows):
             return
         # Whole tiles around the lit area, so the picture lines up with the map.
         t0, t1 = rows[0] // d, rows[-1] // d + 1
         l0, l1 = cols[0] // d, cols[-1] // d + 1
         block = shade[t0 * d:t1 * d, l0 * d:l1 * d]
+        corner = self.tile_rect((l0, t0)).topleft
+        size = (round((l1 - l0) * self.tile_w), round((t1 - t0) * self.tile_h))
+        self.cone_view = (block, corner, size)
+        if night:
+            return                                      # at night the drone's light shows the cone instead
         picture = pygame.Surface((block.shape[1], block.shape[0]), pygame.SRCALPHA)
         picture.fill((*FOV_COLOR[:3], 0))
         alpha = pygame.surfarray.pixels_alpha(picture)
         alpha[:] = np.round(block.T * FOV_COLOR[3]).astype(np.uint8)
         del alpha                                       # unlock the surface
-        corner = self.tile_rect((l0, t0)).topleft
-        size = (round((l1 - l0) * self.tile_w), round((t1 - t0) * self.tile_h))
         self.screen.blit(pygame.transform.smoothscale(picture, size), corner)
 
     def _draw_route(self, sim):

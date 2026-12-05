@@ -60,7 +60,8 @@ FOG_ZOOMED_IN = 0.3                # share of the fog left at the closest zoom, 
 NIGHT_DARK = (8, 14, 38, 178)      # dark blue laid over the map
 NIGHT_LIT = 8                      # darkness left (alpha) where the drone's lights are brightest
 SPOTLIGHT_TILES = 1.7              # radius of the pool of light under the drone
-CONE_LIGHT_TILES = 1.3             # radius of the light on each tile in the camera cone
+CONE_LIGHT = 1.5                   # how bright the camera cone is lit (its far end is dimmer)
+CONE_LIGHT_SOFTNESS = 0.4          # tiles over which the edge of the cone's light fades out
 
 
 def tileable_noise(size: int, cells: tuple, rng) -> np.ndarray:
@@ -127,7 +128,8 @@ class WeatherLayer:
         self._rain_layer = None   # see-through layer the streaks are drawn on
         self._fog_base = None     # fog thickness patterns, one per bank, at FOG_TEXTURE pixels
         self._fog_small = None    # fog worked out at FOG_STEP points, before smoothing up
-        self._lights = {}         # (radius, lit) -> light sprite
+        self._lights = {}         # size -> pool of light under the drone
+        self._spot_base = None    # that pool of light, drawn once at 256 pixels
         self._overlay = None      # reusable full-view surface
 
     # --- Time ---
@@ -273,29 +275,56 @@ class WeatherLayer:
 
     # --- Night ---
 
-    def _light(self, radius: int, lit: int) -> pygame.Surface:
-        key = (radius, lit)
-        sprite = self._lights.get(key)
+    def _spotlight(self, size: int) -> pygame.Surface:
+        """The round pool of light under the drone, size points across (one smooth sprite, resized)."""
+        sprite = self._lights.get(size)
         if sprite is None:
+            if self._spot_base is None:
+                self._spot_base = light_sprite(128, NIGHT_LIT, NIGHT_DARK[3])
             if len(self._lights) > 40:
                 self._lights.clear()
-            sprite = self._lights[key] = light_sprite(radius, lit, NIGHT_DARK[3])
+            sprite = self._lights[size] = pygame.transform.smoothscale(self._spot_base, (size, size))
         return sprite
 
+    def _cone_light(self, renderer):
+        """
+        Light along the camera cone, made from the same smooth cone the map shades, so it
+        glides and turns with the drone instead of jumping tile by tile. Returns
+        (light, screen corner) or None.
+        """
+        cone = getattr(renderer, "cone_view", None)
+        if cone is None:
+            return None
+        block, corner, size = cone
+        rows, cols = block.shape
+        d_x = cols / size[0] * renderer.tile_w                  # cone points per tile
+        pad = max(2, round(d_x))                                 # a tile of dark around it, for the soft edge
+        light = np.zeros((rows + 2 * pad, cols + 2 * pad), dtype=np.float32)
+        light[pad:pad + rows, pad:pad + cols] = np.clip(block * CONE_LIGHT, 0, 1)
+        dark, lit = NIGHT_DARK[3], NIGHT_LIT
+        picture = pygame.Surface((light.shape[1], light.shape[0]), pygame.SRCALPHA)
+        picture.fill(NIGHT_DARK[:3] + (255,))
+        pygame.surfarray.pixels_alpha(picture)[:] = (dark - (dark - lit) * light).astype(np.uint8).T
+        if hasattr(pygame.transform, "gaussian_blur"):           # pygame-ce: soften the edge
+            picture = pygame.transform.gaussian_blur(picture, max(1, round(CONE_LIGHT_SOFTNESS * d_x)))
+        scale_x, scale_y = size[0] / cols, size[1] / rows
+        out = (round(picture.get_width() * scale_x), round(picture.get_height() * scale_y))
+        corner = (corner[0] - pad * scale_x, corner[1] - pad * scale_y)
+        return pygame.transform.smoothscale(picture, out), corner
+
     def _draw_night(self, screen, renderer, sim, view):
+        """Dark blue over the map, with the drone's lights cut out of it: its camera cone and a pool below it."""
         dark = self._view_overlay(view, NIGHT_DARK)
-        mission = getattr(sim, "mission", None)
-        if mission is not None:
-            t = renderer.tile_w
-            cone = self._light(max(2, round(CONE_LIGHT_TILES * t)), NIGHT_LIT + 30)
-            half = cone.get_width() / 2
-            for cell in mission.last_fov:
-                cx, cy = renderer.tile_center(cell)
-                dark.blit(cone, (round(cx - view.left - half), round(cy - view.top - half)),
+        if getattr(sim, "mission", None) is not None:
+            cone = self._cone_light(renderer)
+            if cone is not None:
+                light, (x, y) = cone
+                dark.blit(light, (round(x - view.left), round(y - view.top)),
                           special_flags=pygame.BLEND_RGBA_MIN)
-            spot = self._light(max(2, round(SPOTLIGHT_TILES * t)), NIGHT_LIT)
+            spot = self._spotlight(max(2, round(2 * SPOTLIGHT_TILES * renderer.tile_w)))
             half = spot.get_width() / 2
             cx, cy = renderer.tile_center(sim.drone_draw_pos())
             dark.blit(spot, (round(cx - view.left - half), round(cy - view.top - half)),
                       special_flags=pygame.BLEND_RGBA_MIN)
         screen.blit(dark, view)
+        
