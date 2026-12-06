@@ -420,7 +420,8 @@ class Renderer:
     # --- Drawing ---
 
     def draw(self, sim, selecting, select_end, lkp=False):
-        self.screen.blit(self._get_backdrop(sim.terrain), (0, 0))
+        on_top = self._layers_over_weather(getattr(sim, "weather", "CLEAR"))
+        self.screen.blit(self._get_backdrop(sim.terrain, with_layers=not on_top), (0, 0))
         if self._fade is not None:                 # the preview fading out over the full picture
             old, start = self._fade
             done = (time.perf_counter() - start) / PREVIEW_FADE
@@ -432,24 +433,27 @@ class Renderer:
                 self.screen.blit(old, self.view_rect, self.view_rect)
 
         self.screen.set_clip(self.view_rect)   # zoomed in, the map runs past the window: keep it off the panel
-        if sim.mission:
-            if self.views["searched"]:
-                self._draw_searched(sim.mission.searched)
-            if self.views["targets"]:
-                self._fill_tiles(sim.targets, QUEUED_TARGET_COLOR)
-                if sim.current_target is not None:
-                    self._fill_tiles([sim.current_target], TARGET_COLOR)
-            self._draw_smooth_fov(sim, sim.terrain)
-            if self.views["route"]:
-                self._draw_route(sim)
-            if sim.mission_summary is not None:
-                self._draw_traveled_path(sim.mission_summary["traveled_path"])
-            self._draw_objects(sim.mission)
         weather = getattr(sim, "weather", "CLEAR") if self.map_shown else "CLEAR"   # none until the map shows
-        self.weather_layer.draw_ground(self.screen, self, sim, weather)   # under the drone
-        if sim.mission:
-            self._draw_drone(sim)
-        self.weather_layer.draw_air(self.screen, self, weather)           # rain and fog over it
+        if self._layers_over_weather(weather):
+            # An elevation or probability layer is on: the weather goes under it, so its colors
+            # stay bright, and the drone and markers go on top as usual.
+            if sim.mission and weather == "NIGHT":
+                self._draw_smooth_fov(sim, sim.terrain)      # where the drone's light goes (draws nothing at night)
+            self.weather_layer.draw_ground(self.screen, self, sim, weather)
+            if weather == "FOG":
+                self.weather_layer.draw_air(self.screen, self, weather)
+            self._draw_layers(sim.terrain)
+            self._draw_mission(sim, cone=weather != "NIGHT")
+            if sim.mission:
+                self._draw_drone(sim)
+            if weather == "RAIN":
+                self.weather_layer.draw_air(self.screen, self, weather)
+        else:
+            self._draw_mission(sim)
+            self.weather_layer.draw_ground(self.screen, self, sim, weather)   # under the drone
+            if sim.mission:
+                self._draw_drone(sim)
+            self.weather_layer.draw_air(self.screen, self, weather)           # rain and fog over it
 
         self._draw_select(selecting, select_end)
         if self.hovered is not None:
@@ -473,9 +477,27 @@ class Renderer:
                         setup_weather=getattr(sim, "weather", None) if lkp else None,
                         weather=None if lkp else getattr(sim, "weather", None))
 
+    def _draw_mission(self, sim, cone: bool = True):
+        """Searched area, targets, camera cone, route, path flown and objects."""
+        if not sim.mission:
+            return
+        if self.views["searched"]:
+            self._draw_searched(sim.mission.searched)
+        if self.views["targets"]:
+            self._fill_tiles(sim.targets, QUEUED_TARGET_COLOR)
+            if sim.current_target is not None:
+                self._fill_tiles([sim.current_target], TARGET_COLOR)
+        if cone:
+            self._draw_smooth_fov(sim, sim.terrain)
+        if self.views["route"]:
+            self._draw_route(sim)
+        if sim.mission_summary is not None:
+            self._draw_traveled_path(sim.mission_summary["traveled_path"])
+        self._draw_objects(sim.mission)
+
     # --- Map picture (cached) ---
 
-    def _get_backdrop(self, terrain) -> pygame.Surface:
+    def _get_backdrop(self, terrain, with_layers: bool = True) -> pygame.Surface:
         """
         Panel, surround and the visible part of the map (satellite plus any tint or contour
         layer). The map picture is painted once, big, and the part in view is scaled to the
@@ -489,7 +511,7 @@ class Renderer:
             return self._placeholder_backdrop()
         self.map_shown = True
 
-        composite = self._get_composite(terrain, satellite_key)
+        composite = self._get_composite(terrain, satellite_key, with_layers)
         static = self._get_static(satellite_key)
         quality = "fast" if self.camera_moving else "smooth"
         key = (self._composite_key, self._static_key, self.map_x_offset, self.map_y_offset,
@@ -508,9 +530,20 @@ class Renderer:
 
     def _blit_map_layer(self, target, picture, px_per_tile: float, smooth: bool):
         """Draw the on-screen part of a whole-map picture (px_per_tile pixels per tile) onto target."""
+        part = self._map_layer_part(picture, px_per_tile, smooth)
+        if part is None:
+            return
+        scaled, corner = part
+        clip = target.get_clip()
+        target.set_clip(self.view_rect)
+        target.blit(scaled, corner)
+        target.set_clip(clip)
+
+    def _map_layer_part(self, picture, px_per_tile: float, smooth: bool):
+        """The on-screen part of a whole-map picture, scaled to the screen: (picture, corner) or None."""
         view = self.view_rect
         if view.width <= 0 or view.height <= 0:
-            return
+            return None
         s = px_per_tile / self.tile_w            # picture pixels per screen pixel
         src = pygame.Rect(math.floor((view.left - self.map_x_offset) * s),
                           math.floor((view.top - self.map_y_offset) * s), 0, 0)
@@ -518,38 +551,85 @@ class Renderer:
         src.height = math.ceil((view.bottom - self.map_y_offset) * s) - src.top
         src = src.clip(picture.get_rect())
         if src.width <= 0 or src.height <= 0:
-            return
+            return None
         dest = pygame.Rect(round(self.map_x_offset + src.left / s), round(self.map_y_offset + src.top / s),
                            max(1, round(src.width / s)), max(1, round(src.height / s)))
         part = picture.subsurface(src)
         scaled = (pygame.transform.smoothscale(part, dest.size) if smooth
                   else pygame.transform.scale(part, dest.size))
-        clip = target.get_clip()
-        target.set_clip(view)
-        target.blit(scaled, dest.topleft)
-        target.set_clip(clip)
+        return scaled, dest.topleft
 
-    def _get_composite(self, terrain, satellite_key) -> pygame.Surface:
-        """The whole map at full detail: satellite, plus the elevation or probability tint and contours."""
-        tint = None
+    def _tint_choice(self):
+        """Which color layer is on: "elevation", "probability" or None."""
         if self.views["elevation"]:
-            tint = "elevation"
-        elif self.views["probability"] and self.probability_map is not None:
-            tint = "probability"
-        key = (satellite_key, tint, id(self.probability_map), self.views["contours"])
-        if key != self._composite_key:
-            composite = self._satellite.copy()
+            return "elevation"
+        if self.views["probability"] and self.probability_map is not None:
+            return "probability"
+        return None
+
+    def _layers_over_weather(self, weather: str) -> bool:
+        """True when weather is showing and a color or contour layer is on: those are drawn over the weather."""
+        return weather != "CLEAR" and (self._tint_choice() is not None or self.views["contours"])
+
+    def _get_tint(self, terrain, tint) -> pygame.Surface:
+        """The elevation or probability colors over the whole map, at full detail (see-through)."""
+        key = (self._satellite_key, tint, id(self.probability_map))
+        if key != self._tint_key:
             if tint == "elevation":
                 low, high = config.MIN_ELEVATION, config.MAX_ELEVATION
-                composite.blit(self._tint_layer(terrain.elevation, lambda e: (e - low) / (high - low)), (0, 0))
-            elif tint == "probability":
+                self._tint = self._tint_layer(terrain.elevation, lambda e: (e - low) / (high - low))
+            else:
                 p_max = self.p_max or 1.0
-                composite.blit(self._tint_layer(self.probability_map, lambda p: p / p_max), (0, 0))
-            if self.views["contours"]:
-                composite.blit(self._contours, (0, 0))
+                self._tint = self._tint_layer(self.probability_map, lambda p: p / p_max)
+            self._tint_key = key
+        return self._tint
+
+    def _get_composite(self, terrain, satellite_key, with_layers: bool = True) -> pygame.Surface:
+        """
+        The whole map at full detail: satellite, plus the elevation or probability tint and
+        contours (unless with_layers is False: then they're drawn over the weather instead).
+        """
+        tint = self._tint_choice() if with_layers else None
+        contours = self.views["contours"] and with_layers
+        key = (satellite_key, tint, id(self.probability_map), contours)
+        if key != self._composite_key:
+            if tint is None and not contours:
+                composite = self._satellite
+            else:
+                composite = self._satellite.copy()
+                if tint is not None:
+                    composite.blit(self._get_tint(terrain, tint), (0, 0))
+                if contours:
+                    composite.blit(self._contours, (0, 0))
             self._composite = composite
             self._composite_key = key
         return self._composite
+
+    def _draw_layers(self, terrain):
+        """The color and contour layers for the part of the map in view, drawn over the weather."""
+        tint = self._tint_choice()
+        quality = "fast" if self.camera_moving else "smooth"
+        key = (self._satellite_key, tint, id(self.probability_map), self.views["contours"],
+               self.map_x_offset, self.map_y_offset, self.tile_w, quality, self.view_rect.size)
+        if key != self._layer_key:
+            self._layer_parts = []
+            px_per_tile = self._satellite.get_width() / self.map_width
+            if tint is not None:
+                part = self._map_layer_part(self._get_tint(terrain, tint), px_per_tile,
+                                            quality == "smooth")
+                if part is not None:
+                    part[0].set_alpha(TINT_ALPHA)
+                    self._layer_parts.append(part)
+            if self.views["contours"]:
+                part = self._map_layer_part(self._contours, px_per_tile, quality == "smooth")
+                if part is not None:
+                    self._layer_parts.append(part)
+            self._layer_key = key
+        clip = self.screen.get_clip()
+        self.screen.set_clip(self.view_rect)
+        for picture, corner in self._layer_parts:
+            self.screen.blit(picture, corner)
+        self.screen.set_clip(clip)
 
     def _get_static(self, satellite_key) -> pygame.Surface:
         """Panel background and the blurred surround: these don't move when the map zooms or pans."""
@@ -628,7 +708,10 @@ class Renderer:
         self._contours.fill(satellite.CONTOUR_COLOR)
         pygame.surfarray.pixels_alpha(self._contours)[:] = alpha.swapaxes(0, 1)
         self._satellite_key = key
-        self._composite_key = None
+        self._tint = None             # elevation or probability colors at full detail, see-through
+        self._tint_key = None
+        self._layer_parts = []        # tint and contours for the part in view, drawn over the weather
+        self._layer_key = None
         self._static_key = None
         self._backdrop_key = None
 

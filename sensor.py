@@ -25,12 +25,13 @@ class LidarSensor:
         Returns:
             Dict mapping (x, y) -> cell value (0 = free, 1 = obstacle).
         """
+        # Only the rows and columns that are both in range and on the map: with a long range
+        # (the drone's covers the whole map) checking every spot in range would take ages.
         observations = {}
-        for dy in range(-self.radius, self.radius + 1):
-            for dx in range(-self.radius, self.radius + 1):
-                if abs(dx) + abs(dy) > self.radius:
-                    continue
-                nx, ny = rover_x + dx, rover_y + dy
-                if 0 <= nx < grid.width and 0 <= ny < grid.height:
-                    observations[(nx, ny)] = grid.grid[ny][nx]
+        r = self.radius
+        for ny in range(max(0, rover_y - r), min(grid.height, rover_y + r + 1)):
+            span = r - abs(ny - rover_y)              # how far sideways the diamond reaches on this row
+            row = grid.grid[ny]
+            for nx in range(max(0, rover_x - span), min(grid.width, rover_x + span + 1)):
+                observations[(nx, ny)] = row[nx]
         return observations

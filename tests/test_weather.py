@@ -377,3 +377,32 @@ def test_the_drone_searches_with_the_weather_in_mind():
     sim.weather = "CLEAR"
     sim.post_lkp_setup((20, 15), person_type="HIKER")
     assert rainy != sim.probability_map
+
+
+
+@pytest.mark.parametrize("weather", ["NIGHT", "FOG"])
+def test_color_layers_stay_bright_in_bad_weather(weather):
+    import pygame
+    from renderer import Renderer
+    from simulation import Simulation
+    pygame.init()
+    screen = pygame.display.set_mode((1000, 700))
+    r = Renderer(screen, 30, 24, 250)
+    sim = Simulation(30, 24, seed=4, log=lambda *_: None)
+    sim.post_lkp_setup((15, 12))
+    try:
+        def view(weather, layer):
+            r.views["elevation"] = layer
+            sim.set_weather(weather)
+            for _ in range(3):
+                r.update(1 / 60, (0, 0))
+                r.draw(sim, None, None)
+            return pygame.surfarray.array3d(screen.subsurface(r.view_rect)).astype(int)
+        clear = view("CLEAR", True)
+        layered, plain = view(weather, True), view(weather, False)
+        # The elevation colors are drawn over the weather: much closer to how they look in clear weather.
+        assert np.abs(layered - clear).mean() < 0.6 * np.abs(plain - clear).mean()
+        assert np.abs(layered - clear).mean() < 40
+    finally:
+        r.close()
+        pygame.quit()
