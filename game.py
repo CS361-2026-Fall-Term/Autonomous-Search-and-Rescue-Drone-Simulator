@@ -9,6 +9,7 @@ Controls:
     3 / 4               target backlog / searched tiles
     5                   probability colors
     6                   planned A* route
+    X                   abort the current mission
     Space               generate a new map and start a new mission
     Esc                 quit
 
@@ -28,7 +29,7 @@ from config import (SCREEN_HEIGHT, SIDEBAR_WIDTH, FPS, WINDOW_TITLE,
 from renderer import Renderer, IMAGE_DIR, WHEEL_ZOOM_STEP, BUTTON_ZOOM_STEP
 from resources import resource_path
 from sidebar import MIN_HEIGHT
-from simulation import Simulation
+from simulation import Simulation, OUTCOME_ABORTED
 from weather import next_weather
 
 # Number keys that switch map layers on and off (see Renderer.views).
@@ -149,6 +150,9 @@ class Game:
             elif event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE:
                     self.running = False
+                elif (event.key == pygame.K_x and self.sim.mission is not None
+                      and self.sim.mission_summary is None):
+                    self.sim.end_mission(OUTCOME_ABORTED, "Mission aborted.")
                 elif event.key == pygame.K_SPACE:
                     self.renderer.probability_map = None
                     self.renderer.p_max = None
@@ -172,7 +176,8 @@ class Game:
                     elif self.renderer.pause_button_hb.collidepoint(event.pos):
                         self.paused = not self.paused # should stop drone search and switch button sprite, clicking again should resume and swap sprite again
                         self.sim.paused = self.paused   # so the sidebar shows speed 0 while paused
-                    elif self.renderer.reset_button_hb.collidepoint(event.pos):
+                    elif (self.renderer.reset_button_hb.collidepoint(event.pos)
+                          and self.sim.mission_summary is None):
                         self.renderer.probability_map = None
                         self.renderer.p_max = None
                         self.sim.regenerate()

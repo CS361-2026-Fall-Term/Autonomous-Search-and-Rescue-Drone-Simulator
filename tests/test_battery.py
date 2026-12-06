@@ -9,7 +9,7 @@ from battery import Battery, flight_cost, routes_home
 from config import MOVE_DRAIN, CLIMB_DRAIN, RETURN_RESERVE
 from grid import Grid
 from simulation import (Simulation, OUTCOME_FOUND, OUTCOME_LOW_BATTERY,
-                        OUTCOME_BATTERY_DEPLETED)
+                        OUTCOME_BATTERY_DEPLETED, OUTCOME_ABORTED)
 from target_identifier import EMPTY
 
 
@@ -205,7 +205,24 @@ def test_failure_mission_summary_is_captured():
 
     assert sim.mission_summary is not None
     assert sim.mission_summary["result"] == "MISSION FAILURE"
+    assert sim.mission_summary["reason"] == "battery died"
     assert sim.mission_summary["tiles_checked"] == len(sim.mission.searched)
+
+
+def test_aborted_mission_summary_records_reason_and_freezes_drone():
+    sim = make_sim()
+    sim.send_drone((10, 10))
+    run_for(sim, 1)
+
+    sim.end_mission(OUTCOME_ABORTED, "Mission aborted.")
+    pos = sim.drone.pos
+    run_for(sim, 2)
+
+    assert sim.outcome == OUTCOME_ABORTED
+    assert sim.mission_summary["result"] == "MISSION FAILURE"
+    assert sim.mission_summary["reason"] == "mission aborted"
+    assert sim.drone.pos == pos
+    assert sim.drone.route is None
 
 
 def test_after_finding_the_person_a_low_battery_flies_home_and_lands():
