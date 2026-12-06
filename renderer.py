@@ -47,6 +47,18 @@ def column_label(x: int) -> str:
     return name
 
 
+def outside_of(outer: pygame.Rect, inner: pygame.Rect) -> list:
+    """Up to four rectangles that together cover outer except for inner."""
+    inner = inner.clip(outer)
+    if inner.width <= 0 or inner.height <= 0:
+        return [outer]
+    areas = [pygame.Rect(outer.left, outer.top, outer.width, inner.top - outer.top),        # above
+             pygame.Rect(outer.left, inner.bottom, outer.width, outer.bottom - inner.bottom),  # below
+             pygame.Rect(outer.left, inner.top, inner.left - outer.left, inner.height),     # left
+             pygame.Rect(inner.right, inner.top, outer.right - inner.right, inner.height)]   # right
+    return [a for a in areas if a.width > 0 and a.height > 0]
+
+
 def label_step(spacing: float, label_size: float, smallest: int = 1) -> int:
     """
     Label every n-th tile (1, 2, 5, 10, ...) so labels spaced `spacing` apart never overlap,
@@ -170,9 +182,12 @@ class Renderer:
         self._fade = None             # (old map view, start time) while the full picture fades in
         self.weather_layer = WeatherLayer()   # rain, fog or night drawn over the map
         self.map_shown = False                # False while "Loading map…" shows: no weather until the map is there
-        self.map_shown = False                # False while "Loading map…" shows: no weather until the map is there
         self._composite = None        # whole map at full detail with its tint and contour layers
         self._composite_key = None
+        self._tint = None             # elevation or probability colors at full detail, see-through
+        self._tint_key = None
+        self._layer_parts = []        # tint and contours for the part in view, drawn over the weather
+        self._layer_key = None
         self._static = None           # panel background and surround (they don't move with the map)
         self._static_key = None
         self._searched_cache = (None, None)   # (key, picture) for the smooth searched-area shade
@@ -278,7 +293,10 @@ class Renderer:
                                     round(self.map_width * t), round(self.map_height * t))
         self.view_rect = self.map_rect.clip(area)   # the part of the map that's on screen
 
-        if self._icon_tile is None or abs(self._icon_tile - t) > 0.01 * t:
+        # While a zoom is gliding, pictures are only resized every 8% (resizing them every frame
+        # is slow); once it settles they're resized to fit exactly.
+        tolerance = 0.08 if self.zoom != self.target_zoom else 0.01
+        if self._icon_tile is None or abs(self._icon_tile - t) > tolerance * t:
             self._scale_icons(t)
         self.route_w = max(3, round(t * 0.25))
 
@@ -421,7 +439,12 @@ class Renderer:
 
     def draw(self, sim, selecting, select_end, lkp=False):
         on_top = self._layers_over_weather(getattr(sim, "weather", "CLEAR"))
-        self.screen.blit(self._get_backdrop(sim.terrain, with_layers=not on_top), (0, 0))
+        # While zooming or dragging the backdrop changes every frame: draw it straight onto the
+        # screen rather than into a kept copy first (that copy is a whole extra window of pixels).
+        backdrop = self._get_backdrop(sim.terrain, with_layers=not on_top,
+                                      target=self.screen if self.camera_moving else None)
+        if backdrop is not self.screen:
+            self.screen.blit(backdrop, (0, 0))
         if self._fade is not None:                 # the preview fading out over the full picture
             old, start = self._fade
             done = (time.perf_counter() - start) / PREVIEW_FADE
@@ -497,11 +520,12 @@ class Renderer:
 
     # --- Map picture (cached) ---
 
-    def _get_backdrop(self, terrain, with_layers: bool = True) -> pygame.Surface:
+    def _get_backdrop(self, terrain, with_layers: bool = True, target=None) -> pygame.Surface:
         """
         Panel, surround and the visible part of the map (satellite plus any tint or contour
         layer). The map picture is painted once, big, and the part in view is scaled to the
         screen: quickly while zooming or dragging, smoothly once the view is still.
+        Given a target (the screen, while the camera moves), it's drawn there and not kept.
         """
         satellite_key = (id(terrain), terrain.version, id(terrain.terrain), self.detail_tile)
         if self._refining is not None:
@@ -516,17 +540,29 @@ class Renderer:
         quality = "fast" if self.camera_moving else "smooth"
         key = (self._composite_key, self._static_key, self.map_x_offset, self.map_y_offset,
                self.tile_w, quality)
+        if target is not None:
+            # Only around the map: the map is drawn over the rest straight after.
+            inside = self.view_rect.inflate(-2, -2)
+            for area in outside_of(target.get_rect(), inside):
+                target.blit(static, area, area)
+            self._draw_map_frame(target, composite, quality)
+            self._backdrop_key = None           # what's kept is out of date now
+            return target
         if key != self._backdrop_key:
             backdrop = static.copy()
-            self._blit_map_layer(backdrop, composite, composite.get_width() / self.map_width,
-                                 smooth=quality == "smooth")
-            backdrop.set_clip(self.map_area)   # zoomed in, the map's edge can be under the panel: don't draw it there
-            pygame.draw.rect(backdrop, (0, 0, 0), self.map_rect.inflate(2, 2), 1)   # thin edge around the map
-            backdrop.set_clip(None)
-            self.panel.draw_shadow(backdrop)
+            self._draw_map_frame(backdrop, composite, quality)
             self._backdrop = backdrop
             self._backdrop_key = key
         return self._backdrop
+
+    def _draw_map_frame(self, target, composite, quality: str):
+        """The part of the map in view, its thin edge, and the panel's shadow falling on it."""
+        self._blit_map_layer(target, composite, composite.get_width() / self.map_width,
+                             smooth=quality == "smooth")
+        target.set_clip(self.map_area)   # zoomed in, the map's edge can be under the panel: don't draw it there
+        pygame.draw.rect(target, (0, 0, 0), self.map_rect.inflate(2, 2), 1)   # thin edge around the map
+        target.set_clip(None)
+        self.panel.draw_shadow(target)
 
     def _blit_map_layer(self, target, picture, px_per_tile: float, smooth: bool):
         """Draw the on-screen part of a whole-map picture (px_per_tile pixels per tile) onto target."""
@@ -708,10 +744,7 @@ class Renderer:
         self._contours.fill(satellite.CONTOUR_COLOR)
         pygame.surfarray.pixels_alpha(self._contours)[:] = alpha.swapaxes(0, 1)
         self._satellite_key = key
-        self._tint = None             # elevation or probability colors at full detail, see-through
-        self._tint_key = None
-        self._layer_parts = []        # tint and contours for the part in view, drawn over the weather
-        self._layer_key = None
+        self._composite_key = None
         self._static_key = None
         self._backdrop_key = None
 

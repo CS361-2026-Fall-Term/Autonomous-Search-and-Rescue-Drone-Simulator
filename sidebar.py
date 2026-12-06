@@ -447,10 +447,13 @@ class Sidebar:
 
     def draw_shadow(self, surface: pygame.Surface):
         """Soft shadow the panel casts to its right (drawn after the map, so it falls on it)."""
-        shadow = pygame.Surface((self.px(SHADOW_PX), self.rect.height), pygame.SRCALPHA)
-        for i in range(shadow.get_width()):
-            alpha = round(70 * (1 - i / shadow.get_width()) ** 2)
-            pygame.draw.line(shadow, (0, 0, 0, alpha), (i, 0), (i, self.rect.height))
+        size = (self.px(SHADOW_PX), self.rect.height)
+        shadow = getattr(self, "_shadow", None)
+        if shadow is None or shadow.get_size() != size:      # made once, then reused
+            shadow = self._shadow = pygame.Surface(size, pygame.SRCALPHA)
+            for i in range(size[0]):
+                alpha = round(70 * (1 - i / size[0]) ** 2)
+                pygame.draw.line(shadow, (0, 0, 0, alpha), (i, 0), (i, size[1]))
         surface.blit(shadow, (self.rect.right, 0))
 
     def draw_static(self, surface: pygame.Surface):

@@ -115,3 +115,15 @@ def test_lidar_scan_sees_the_same_spots_without_checking_the_whole_range():
     t0 = time.perf_counter()
     LidarSensor(config.DRONE_SENSOR_RADIUS).scan(grid, 50, 40)
     assert (time.perf_counter() - t0) * 1000 < 8
+
+
+def test_outside_of_covers_everything_but_the_middle():
+    import pygame
+    from renderer import outside_of
+    outer, inner = pygame.Rect(0, 0, 100, 60), pygame.Rect(30, 10, 50, 40)
+    areas = outside_of(outer, inner)
+    covered = {(x, y) for a in areas for x in range(a.left, a.right) for y in range(a.top, a.bottom)}
+    expected = {(x, y) for x in range(100) for y in range(60) if not inner.collidepoint(x, y)}
+    assert covered == expected
+    assert sum(a.width * a.height for a in areas) == len(expected)     # no overlaps
+    assert outside_of(outer, pygame.Rect(200, 200, 5, 5)) == [outer]  # nothing in the way
