@@ -4,7 +4,8 @@ Weather drawn over the map: rain, fog and night.
 The map picture itself never changes; each kind of weather is a layer drawn on top of it
 every frame:
     RAIN   duller, cooler light, slanting streaks of rain and splashes on the ground
-    FOG    a pale haze with soft banks of fog drifting across the map
+    FOG    a pale haze with soft banks of fog drifting across the map, over the drone;
+           it thins out as you zoom in
     NIGHT  dark blue everywhere except where the drone's lights reach: a pool of light
            under the drone and its camera cone
 
@@ -39,7 +40,7 @@ RAIN_TINT = (176, 184, 198)        # multiplied over the map: duller, cooler lig
 RAIN_DENSITY = 1 / 9000            # streaks per screen pixel of map in view
 RAIN_SPEED = (700, 950)            # points per second, zoomed all the way in
 RAIN_LENGTH = (10, 18)             # points, zoomed all the way in
-RAIN_SPEED_ZOOMED_OUT = 0.11       # share of that speed when the whole map is in view
+RAIN_SPEED_ZOOMED_OUT = 0.18       # share of that speed when the whole map is in view
 RAIN_LENGTH_ZOOMED_OUT = 0.5       # share of that length when the whole map is in view
 RAIN_SLANT = 0.25                  # sideways drift for each point of fall (the wind)
 RAIN_COLOR = (214, 222, 234, 130)  # see-through, so it doesn't flicker hard over the map
@@ -55,6 +56,7 @@ FOG_BANKS = ((23.0, (0.30, 0.10), 0.67), (13.7, (-0.18, 0.14), 0.43))
 FOG_TEXTURE = 256                  # pixels: each bank's repeating pattern is made once at this size
 FOG_STEP = 6                       # screen points between fog samples (smoothed in between)
 FOG_ZOOMED_IN = 0.3                # share of the fog left at the closest zoom, so the map shows through
+FOG_REFRESH = 0.1                  # seconds the fog picture is reused while the camera is still (it drifts slowly)
 
 # --- Night ---
 NIGHT_DARK = (8, 14, 38, 178)      # dark blue laid over the map
@@ -82,6 +84,7 @@ def tileable_noise(size: int, cells: tuple, rng) -> np.ndarray:
         weight += amp
     return total / weight
 
+
 def sample_repeating(pattern: np.ndarray, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
     """
     Smoothly blended values of a repeating square pattern at fractional pixel positions:
@@ -98,6 +101,7 @@ def sample_repeating(pattern: np.ndarray, xs: np.ndarray, ys: np.ndarray) -> np.
     top = top[:, x0] * (1 - fx) + top[:, x1] * fx
     bottom = bottom[:, x0] * (1 - fx) + bottom[:, x1] * fx
     return top * (1 - fy) + bottom * fy
+
 
 def light_sprite(radius: int, lit: int, dark: int) -> pygame.Surface:
     """
@@ -126,8 +130,10 @@ class WeatherLayer:
         self._splashes = []       # [x, y, age]
         self._drop_area = None
         self._rain_layer = None   # see-through layer the streaks are drawn on
+        self._rain_dirty = []     # where on that layer last frame's streaks are (only those get cleared and drawn)
         self._fog_base = None     # fog thickness patterns, one per bank, at FOG_TEXTURE pixels
         self._fog_small = None    # fog worked out at FOG_STEP points, before smoothing up
+        self._fog_view = None     # (camera, time, picture) of the last fog drawn, reused for FOG_REFRESH
         self._lights = {}         # size -> pool of light under the drone
         self._spot_base = None    # that pool of light, drawn once at 256 pixels
         self._overlay = None      # reusable full-view surface
@@ -184,11 +190,15 @@ class WeatherLayer:
                             self.rng.uniform(*RAIN_LENGTH) * u, self.rng.uniform(*RAIN_SPEED) * u]
                            for _ in range(count)]
             self._rain_layer = pygame.Surface(area, pygame.SRCALPHA)
+            self._rain_layer.fill((0, 0, 0, 0))
+            self._rain_dirty = []
         share = zoom_share(renderer)
         fast = RAIN_SPEED_ZOOMED_OUT + (1 - RAIN_SPEED_ZOOMED_OUT) * share
         long = RAIN_LENGTH_ZOOMED_OUT + (1 - RAIN_LENGTH_ZOOMED_OUT) * share
         layer = self._rain_layer
-        layer.fill((0, 0, 0, 0))
+        for rect in self._rain_dirty:              # clear only where last frame's streaks were
+            layer.fill((0, 0, 0, 0), rect)
+        dirty = []
         dt = min(0.05, self._dt)
         width = max(1, round(u))
         for drop in self._drops:
@@ -201,8 +211,10 @@ class WeatherLayer:
             if drop[0] > view.width:
                 drop[0] -= view.width
             x, y = drop[0], drop[1]
-            pygame.draw.line(layer, RAIN_COLOR, (x, y), (x - length * RAIN_SLANT, y - length), width)
-        screen.blit(layer, view.topleft)
+            dirty.append(pygame.draw.line(layer, RAIN_COLOR, (x, y), (x - length * RAIN_SLANT, y - length), width))
+        # Copy just the little boxes around the streaks, not the whole layer.
+        screen.blits([(layer, rect.move(view.topleft), rect) for rect in dirty], doreturn=False)
+        self._rain_dirty = dirty
 
     def _draw_splashes(self, screen, view, dt: float, u: float):
         expected = view.width * view.height * SPLASH_RATE * dt
@@ -243,6 +255,12 @@ class WeatherLayer:
         points FOG_STEP apart from exact map positions, so it stays fixed to the map and moves
         smoothly while zooming and panning. Zoomed in it thins out (FOG_ZOOMED_IN).
         """
+        camera = (tuple(view), renderer.map_x_offset, renderer.map_y_offset, renderer.tile_w, renderer.tile_h)
+        if self._fog_view is not None:
+            last_camera, made, fog = self._fog_view
+            if last_camera == camera and self._t - made < FOG_REFRESH:
+                self._blit_fog(screen, view, fog)       # nothing moved and it barely drifted: reuse it
+                return
         cols, rows = view.width // FOG_STEP + 2, view.height // FOG_STEP + 2
         tile = renderer.tile_w
         # Map position (in tiles) of each sample point.
@@ -262,6 +280,10 @@ class WeatherLayer:
             self._fog_small.fill(FOG_COLOR + (0,))
         pygame.surfarray.pixels_alpha(self._fog_small)[:] = alpha.T
         fog = pygame.transform.smoothscale(self._fog_small, (cols * FOG_STEP, rows * FOG_STEP))
+        self._fog_view = (camera, self._t, fog)
+        self._blit_fog(screen, view, fog)
+
+    def _blit_fog(self, screen, view, fog):
         clip = screen.get_clip()
         screen.set_clip(view)
         screen.blit(fog, view.topleft)
@@ -327,4 +349,3 @@ class WeatherLayer:
             dark.blit(spot, (round(cx - view.left - half), round(cy - view.top - half)),
                       special_flags=pygame.BLEND_RGBA_MIN)
         screen.blit(dark, view)
-        

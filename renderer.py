@@ -654,8 +654,11 @@ class Renderer:
                 part = self._map_layer_part(self._get_tint(terrain, tint), px_per_tile,
                                             quality == "smooth")
                 if part is not None:
-                    part[0].set_alpha(TINT_ALPHA)
-                    self._layer_parts.append(part)
+                    # See-through per pixel rather than as a whole: pygame blends that about 3x faster.
+                    colors = part[0].convert_alpha()
+                    colors.set_alpha(255)                    # blend per pixel only (None would stop blending)
+                    pygame.surfarray.pixels_alpha(colors)[:] = TINT_ALPHA
+                    self._layer_parts.append((colors, part[1]))
             if self.views["contours"]:
                 part = self._map_layer_part(self._contours, px_per_tile, quality == "smooth")
                 if part is not None:

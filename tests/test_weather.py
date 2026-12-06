@@ -132,7 +132,6 @@ def test_each_weather_draws_and_changes_the_map(weather):
         pygame.quit()
 
 
-
 def test_fog_stays_fixed_to_the_map_when_panning():
     import pygame
     from weather import WeatherLayer
@@ -168,7 +167,6 @@ def test_fog_thins_out_zoomed_in():
     assert FOG_ZOOMED_IN < 0.5
 
 
-
 def test_night_light_follows_the_drawn_cone_with_soft_edges():
     import pygame
     from renderer import Renderer
@@ -191,6 +189,26 @@ def test_night_light_follows_the_drawn_cone_with_soft_edges():
         assert alpha.min() < NIGHT_DARK[3] / 2                   # well lit in the cone
         assert alpha.max() == NIGHT_DARK[3]                      # dark around it
         assert len(np.unique(alpha)) > 30                        # a soft edge, not square tiles
+    finally:
+        r.close()
+        pygame.quit()
+
+
+def test_no_weather_until_the_map_shows():
+    import pygame
+    from renderer import Renderer
+    from simulation import Simulation
+    pygame.init()
+    screen = pygame.display.set_mode((1000, 700))
+    r = Renderer(screen, 30, 24, 250)
+    sim = Simulation(30, 24, seed=4, log=lambda *_: None)
+    sim.set_weather("NIGHT")
+    try:
+        r._paint_satellite = lambda *_: False                    # the map picture isn't painted yet
+        r.draw(sim, None, None, lkp=True)                        # so "Loading map…" shows
+        assert not r.map_shown
+        loading = pygame.surfarray.array3d(screen.subsurface(r.view_rect)).astype(int)
+        assert loading.mean() > 20                               # not darkened by night
     finally:
         r.close()
         pygame.quit()
@@ -232,48 +250,6 @@ def test_at_night_the_light_replaces_the_blue_cone(monkeypatch):
         pygame.quit()
 
 
-def test_no_weather_until_the_map_shows():
-    import pygame
-    from renderer import Renderer
-    from simulation import Simulation
-    pygame.init()
-    screen = pygame.display.set_mode((1000, 700))
-    r = Renderer(screen, 30, 24, 250)
-    sim = Simulation(30, 24, seed=4, log=lambda *_: None)
-    sim.set_weather("NIGHT")
-    try:
-        r._paint_satellite = lambda *_: False                    # the map picture isn't painted yet
-        r.draw(sim, None, None, lkp=True)                        # so "Loading map…" shows
-        assert not r.map_shown
-        loading = pygame.surfarray.array3d(screen.subsurface(r.view_rect)).astype(int)
-        assert loading.mean() > 20                               # not darkened by night
-    finally:
-        r.close()
-        pygame.quit()
-
-
-
-def test_no_weather_until_the_map_shows():
-    import pygame
-    from renderer import Renderer
-    from simulation import Simulation
-    pygame.init()
-    screen = pygame.display.set_mode((1000, 700))
-    r = Renderer(screen, 30, 24, 250)
-    sim = Simulation(30, 24, seed=4, log=lambda *_: None)
-    sim.set_weather("NIGHT")
-    try:
-        r._paint_satellite = lambda *_: False                    # the map picture isn't painted yet
-        r.draw(sim, None, None, lkp=True)                        # so "Loading map…" shows
-        assert not r.map_shown
-        loading = pygame.surfarray.array3d(screen.subsurface(r.view_rect)).astype(int)
-        assert loading.mean() > 20                               # not darkened by night
-    finally:
-        r.close()
-        pygame.quit()
-
-
-
 def test_weather_picker_thumb_slides_to_the_choice():
     import pygame
     from tests.test_person_types import make_panel
@@ -291,7 +267,6 @@ def test_weather_picker_thumb_slides_to_the_choice():
         panel._weather_clock -= 0.1
         panel._draw_landscape(surface)
     assert panel._weather_thumb_x == end                       # and settles on Night
-
 
 
 def test_weather_changes_are_logged():
@@ -327,7 +302,6 @@ def test_weather_row_fits_in_the_status_area():
               "Altitude: 50 m", "Battery: 90% · 3 min remaining")
     panel.draw(pygame.Surface(panel.rect.size), status, 60, False, False, {}, (0, 0), False,
                person="Hiker", elapsed_hours=1.0, weather="NIGHT")
-
 
 
 # --- Where the person goes ---
@@ -379,7 +353,6 @@ def test_the_drone_searches_with_the_weather_in_mind():
     assert rainy != sim.probability_map
 
 
-
 @pytest.mark.parametrize("weather", ["NIGHT", "FOG"])
 def test_color_layers_stay_bright_in_bad_weather(weather):
     import pygame
@@ -406,3 +379,24 @@ def test_color_layers_stay_bright_in_bad_weather(weather):
     finally:
         r.close()
         pygame.quit()
+
+
+def test_rain_only_redraws_around_the_streaks():
+    import pygame
+    from weather import WeatherLayer
+    pygame.init()
+
+    class View:
+        def __init__(self):
+            self.view_rect = pygame.Rect(0, 0, 400, 300)
+            self.zoom, self.ui_scale = 1.0, 1.0
+    layer, view = WeatherLayer(), View()
+    screen = pygame.Surface((400, 300))
+    for _ in range(5):
+        layer._dt = 1 / 60
+        layer._draw_rain(screen, view, view.view_rect)
+    # Only the streaks from the last frame are left on the layer: the old ones were cleared.
+    alpha = pygame.surfarray.array_alpha(layer._rain_layer)
+    drawn = sum(rect.width * rect.height for rect in layer._rain_dirty)
+    assert 0 < np.count_nonzero(alpha) <= drawn
+    assert drawn < 0.2 * 400 * 300                               # a small part of the view
