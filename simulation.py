@@ -17,10 +17,10 @@ from config import (MAP_WIDTH, MAP_HEIGHT, DRONE_SPEED, DRONE_ACCELERATION, DRON
                     CRUISE_HEIGHT, ALTITUDE_SMOOTHING, MIN_CLEARANCE, BATTERY_CAPACITY)
 from mission import Mission, PERSON_LABELS
 from motion import lerp_point, HEADING_ANGLES, ease_angle, look_ahead_angle
-from probability import build_probability_map, person_spawn_map, normalize
+from probability import build_probability_map, person_spawn_map, normalize, weather_behavior
 from rover import Rover, SUCCESS, STUCK
 from target_identifier import (place_objects, BLOCKING_TILES, is_person, heading_toward,
-                               PERSON_TYPE_WEIGHTS, object_counts)
+                               PERSON_TYPE_WEIGHTS, object_counts, weather_effects, weather_label)
 from world import TerrainMap, MIN_START_AREA_SHARE
 
 # How a mission ended (Simulation.outcome). None while the mission is still running.
@@ -100,6 +100,7 @@ class Simulation:
         """
         self.rng = random.Random(seed)
         self.landscape = dict(landscape or {})
+        self.weather = "CLEAR"       # CLEAR, RAIN, FOG or NIGHT: chosen on the setup screen, W changes it
         self.terrain = TerrainMap(width, height, seed=self.rng.randrange(2**32), **self.landscape)
         self.start = start
         self.terrain.open_start(start)   # now, so the map doesn't change (and redraw) after the LKP click
@@ -169,7 +170,9 @@ class Simulation:
             # Pick who is missing first: their profile decides where they are likely to be,
             # and the operator (and so the drone) knows it, like a real lost-person profile.
             kind = self.person_type if self.person_type in PERSON_TYPE_WEIGHTS else self.rng.choice(sorted(PERSON_TYPE_WEIGHTS))
-            spawn = person_spawn_map(terrain.terrain, terrain.elevation, self.lkp, kind, self.setup_elapsed_hours)
+            # The weather when the mission starts decides where they went (sheltering in rain, and so on).
+            spawn = person_spawn_map(terrain.terrain, terrain.elevation, self.lkp, kind, self.setup_elapsed_hours,
+                                     weather=self.weather)
             counts = {kind: 1, **{t: n for t, n in object_counts(terrain.width, terrain.height).items()
                                   if not is_person(t)}}
             cut_off = [(x, y) for y in range(terrain.height) for x in range(terrain.width)
@@ -183,7 +186,8 @@ class Simulation:
                                     spawn_map=lambda _: spawn)
         else:
             kind = next((t for t in objects.values() if t in PERSON_TYPE_WEIGHTS), None)
-            spawn = (person_spawn_map(terrain.terrain, terrain.elevation, self.lkp, kind, self.setup_elapsed_hours)
+            spawn = (person_spawn_map(terrain.terrain, terrain.elevation, self.lkp, kind, self.setup_elapsed_hours,
+                                      weather=self.weather)
                      if kind else None)
         # The map the drone searches by and the operator sees: this kind of person's own
         # map when known, else the general one.
@@ -192,9 +196,14 @@ class Simulation:
                                                for x, w in enumerate(row)]
                                               for y, row in enumerate(spawn)])
         else:
-            self.probability_map = build_probability_map(terrain.terrain, terrain.elevation, self.lkp)
-        self.mission = Mission(self.terrain.terrain, objects, probability=self.probability_map)
-        self.log(f"Objects placed: {objects}")
+            self.probability_map = build_probability_map(terrain.terrain, terrain.elevation, self.lkp,
+                                                         weather=self.weather)
+        self.mission = Mission(self.terrain.terrain, objects, probability=self.probability_map,
+                               weather=self.weather)
+        self.log(f"Weather: {self._weather_note()}")
+        behavior = weather_behavior(self.weather)["note"]
+        if behavior:
+            self.log(f"Weather: {behavior[0].upper()}{behavior[1:]}, so the search looks there first.")
 
         self.drone.angle = HEADING_ANGLES[self.mission.heading]   # new mission: face the start heading
         self.drone.speed = 0.0
@@ -360,6 +369,20 @@ class Simulation:
         self.targets = tiles[1:] + interrupted + earlier
         self.current_target = tiles[0]
         self.send_drone(self.current_target)
+
+    def set_weather(self, weather: str):
+        """Change the weather (also during a mission: the drone sees as well as the weather lets it)."""
+        changed = weather != self.weather
+        self.weather = weather
+        if self.mission is not None and hasattr(self.mission, "set_weather"):
+            self.mission.set_weather(weather)
+            if changed and self.outcome is None:
+                self.log(f"Weather changed to {self._weather_note()}")
+
+    def _weather_note(self) -> str:
+        """The weather and what it does to the search, for the log."""
+        depth, clarity = weather_effects(self.weather)
+        return f"{weather_label(self.weather)} (the camera sees {depth} tiles, at {clarity:.0%} visibility)"
 
     def _reachable_tiles(self) -> set:
         """Tiles the drone can fly to from where it is (worked out again only when the map changes)."""
@@ -547,6 +570,7 @@ class Simulation:
         found_at = next((pos for pos, kind in self.mission.objects.items() if is_person(kind)), None)
         self.mission_summary = {
             "person_type": self.person_label() or PERSON_LABELS.get(self.person_type, "Person"),
+            "weather": weather_label(self.weather),
             "found_at": found_at if success else None,   # the person's tile, only when they were found
             "battery_consumed": round(max(0.0, battery_consumed), 1),
             "time_elapsed": self.elapsed,

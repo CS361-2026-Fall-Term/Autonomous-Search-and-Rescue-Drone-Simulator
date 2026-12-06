@@ -8,9 +8,12 @@ physical size on high-DPI screens. Static parts are painted once onto the
 cached backdrop; only the parts that change are drawn each frame.
 """
 
+import math
+
 import pygame
 import pygame.gfxdraw
 from mission import PERSON_LABELS
+from target_identifier import weather_label, weather_reach_text
 
 import config
 from config import LOW_BATTERY
@@ -37,6 +40,7 @@ MIN_HEIGHT = 728               # points: the panel's controls need this much hei
 
 # Landscape choices on the setup screen (shown where the map layers go once the mission starts).
 COVER_OPTIONS = [("FOREST", "Forest"), ("MIXED", "Mixed"), ("PLAINS", "Plains")]
+WEATHER_OPTIONS = [("CLEAR", "Clear"), ("RAIN", "Rain"), ("FOG", "Fog"), ("NIGHT", "Night")]
 LANDSCAPE_SWITCHES = [("fields", "Dirt and Mud"), ("trails", "Hiking trails")]
 
 LAYERS = [                     # (view name, key, label), in key order
@@ -52,6 +56,20 @@ MAX_ELAPSED_HOURS = 72    # longest time since last seen the setup screen allows
 MAP_SIZE_MIN, MAP_SIZE_MAX, MAP_SIZE_STEP = 20, 100, 5   # map width / height on the setup screen, in tiles
 SETUP_HINT = "Click the map where the person was last seen."
 MENU_SHADOW = (210, 212, 216)
+
+# Weather picker in the style of Apple's segmented control: a light grey track with a white
+# thumb that slides to the chosen option.
+APPLE_TRACK = (238, 238, 240)
+APPLE_TRACK_HOVER = (226, 226, 230)
+APPLE_SEPARATOR = (200, 200, 205)
+APPLE_THUMB_BORDER = (0, 0, 0, 14)
+APPLE_SLIDE = 16.0                   # how quickly the thumb slides over (higher is faster)
+WEATHER_ICON_COLORS = {              # icon color on the chosen option; the others are grey
+    "CLEAR": (255, 170, 0),          # sun
+    "RAIN": (10, 132, 255),          # rain cloud
+    "FOG": (110, 110, 118),          # fog cloud
+    "NIGHT": (94, 92, 230),          # moon
+}
 
 SHORTCUTS = [
     ("Left click", "Send drone"),
@@ -131,7 +149,8 @@ class Sidebar:
 
         self.headline_y = px(80)
         self.headline_line_h = px(21)             # the headline gets two lines, so long ones wrap
-        self.detail_rows = [px(128) + i * px(30) for i in range(7)]   # person, position, searched, speed, altitude, time, battery
+        # person, position, searched, speed, altitude, time, weather, battery
+        self.detail_rows = [px(128) + i * px(26) for i in range(8)]
         self.divider_ys = [px(70), px(350)]
 
         # Round action buttons in a row, labels underneath (like Directions / Save / Share).
@@ -176,6 +195,16 @@ class Sidebar:
         self.cover_rect = pygame.Rect(pad, px(504), segment_w * len(COVER_OPTIONS), px(32))
         self.landscape_switch_rects = {key: pygame.Rect(0, px(544) + i * row_h, width, row_h)
                                        for i, (key, _) in enumerate(LANDSCAPE_SWITCHES)}
+        # Weather: four buttons under the switches. It doesn't make a new map, and W changes it any time.
+        self.weather = "CLEAR"
+        self.weather_caption_y = px(602)
+        segment_w4 = inner // len(WEATHER_OPTIONS)
+        self.weather_rects = {key: pygame.Rect(pad + i * segment_w4, px(620), segment_w4, px(32))
+                              for i, (key, _) in enumerate(WEATHER_OPTIONS)}
+        self.weather_rect = pygame.Rect(pad, px(620), segment_w4 * len(WEATHER_OPTIONS), px(32))
+        self._weather_thumb_x = None              # where the sliding thumb is drawn (it eases to the choice)
+        self._weather_clock = None
+        self._apple_parts = {}                    # track, thumb and icons, drawn once (smooth edges)
         self.landscape_area = pygame.Rect(0, self.layers_title_y - px(6), width,
                                           layers_bottom + px(6) - (self.layers_title_y - px(6)))
 
@@ -267,6 +296,10 @@ class Sidebar:
         for key, rect in self.cover_rects.items():
             if rect.collidepoint(pos):
                 self.landscape["cover"] = key
+                return True
+        for key, rect in self.weather_rects.items():
+            if rect.collidepoint(pos):
+                self.weather = key
                 return True
         for key, rect in self.landscape_switch_rects.items():
             if rect.collidepoint(pos):
@@ -414,10 +447,13 @@ class Sidebar:
 
     def draw_shadow(self, surface: pygame.Surface):
         """Soft shadow the panel casts to its right (drawn after the map, so it falls on it)."""
-        shadow = pygame.Surface((self.px(SHADOW_PX), self.rect.height), pygame.SRCALPHA)
-        for i in range(shadow.get_width()):
-            alpha = round(70 * (1 - i / shadow.get_width()) ** 2)
-            pygame.draw.line(shadow, (0, 0, 0, alpha), (i, 0), (i, self.rect.height))
+        size = (self.px(SHADOW_PX), self.rect.height)
+        shadow = getattr(self, "_shadow", None)
+        if shadow is None or shadow.get_size() != size:      # made once, then reused
+            shadow = self._shadow = pygame.Surface(size, pygame.SRCALPHA)
+            for i in range(size[0]):
+                alpha = round(70 * (1 - i / size[0]) ** 2)
+                pygame.draw.line(shadow, (0, 0, 0, alpha), (i, 0), (i, size[1]))
         surface.blit(shadow, (self.rect.right, 0))
 
     def draw_static(self, surface: pygame.Surface):
@@ -453,12 +489,15 @@ class Sidebar:
     def draw(self, surface: pygame.Surface, status, fps: float, paused: bool,
              show_hidden: bool, views: dict, mouse_pos: tuple, waiting_for_lkp: bool,person: str = None, elapsed_hours=None,
              mission_summary: dict = None, setup_person_type: str = None, elapsed_minutes: int = None,
-             setup_map_size: tuple = None, setup_landscape: dict = None):
+             setup_map_size: tuple = None, setup_landscape: dict = None, setup_weather: str = None,
+             weather: str = None):
         self._mouse = mouse_pos
         if setup_map_size is not None:
             self.map_size = tuple(setup_map_size)
         if setup_landscape is not None:
             self.landscape = dict(setup_landscape)
+        if setup_weather is not None:
+            self.weather = setup_weather
         if setup_person_type is not None:
             self.selected_person_type = setup_person_type
         if elapsed_minutes is not None:
@@ -474,7 +513,7 @@ class Sidebar:
         if mission_summary is not None:
             self._draw_mission_summary(surface, mission_summary)
         else:
-            self._draw_status(surface, status, waiting_for_lkp,person, elapsed_hours)
+            self._draw_status(surface, status, waiting_for_lkp, person, elapsed_hours, weather)
 
         if waiting_for_lkp and mission_summary is None:
             self._draw_landscape(surface)
@@ -503,6 +542,7 @@ class Sidebar:
         elapsed_text = f"{hours:d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:d}:{seconds:02d}"
         stats = [
             ("Person Type", summary.get("person_type", "Unknown")),
+            ("Weather", summary.get("weather", "Clear")),
             ("Found At", str(summary["found_at"]) if summary.get("found_at") else "Not found"),
             ("Battery Consumed", f"{summary['battery_consumed']:.1f}%"),
             ("Time Elapsed", elapsed_text),
@@ -517,7 +557,7 @@ class Sidebar:
                          (pad + px(120), y - px(1)))
 
         success = summary["result"] == "MISSION SUCCESS"
-        card = pygame.Rect(pad, self.detail_rows[len(stats)] + px(8), inner, px(26))   # under the last row
+        card = pygame.Rect(pad, self.detail_rows[len(stats)] + px(4), inner, px(26))   # under the last row
         pygame.draw.rect(surface, (232, 245, 233) if success else (252, 232, 230),
                          card, border_radius=px(6))
         result_font = make_font(px(14), medium=True)
@@ -525,7 +565,7 @@ class Sidebar:
         result_text = self.text(summary["result"], result_font, result_color)
         surface.blit(result_text, result_text.get_rect(center=card.center))
 
-    def _draw_status(self, surface, status, waiting_for_lkp, person=None, elapsed_hours=None):
+    def _draw_status(self, surface, status, waiting_for_lkp, person=None, elapsed_hours=None, weather=None):
         px, pad = self.px, self.pad
         inner = self.rect.width - 2 * pad
         if waiting_for_lkp:
@@ -548,9 +588,16 @@ class Sidebar:
                     ("Position", "Searched", "Speed", "Altitude"), values)
         if elapsed_hours is not None:
             rows.append(("clock", "Time elapsed", format_hours(elapsed_hours)))
+        if weather is not None:
+            # The weather, with how far and how well the camera sees in it on the right.
+            rows.append((("weather", weather), weather_reach_text(weather), weather_label(weather)))
         for y, (icon, label, value) in zip(self.detail_rows, rows):
             center_y = y + px(12)
-            self._icon(surface, icon, (pad + px(10), center_y), SECONDARY)
+            if isinstance(icon, tuple):           # a weather symbol, as on the setup screen
+                symbol = self._apple_part(icon[1], (px(20), px(20)), SECONDARY)
+                surface.blit(symbol, symbol.get_rect(center=(pad + px(10), center_y)))
+            else:
+                self._icon(surface, icon, (pad + px(10), center_y), SECONDARY)
             # The value gets the room the label leaves, so the two never run into each other
             # (fonts differ between computers). A value too long for that is shortened with "…".
             label_text = self.text(label, self.small_font, SECONDARY)
@@ -564,7 +611,7 @@ class Sidebar:
             fraction = float(values[1].rstrip("%")) / 100
         except ValueError:
             fraction = 0.0
-        bar = pygame.Rect(pad + px(36), self.detail_rows[2] + px(26), inner - px(36), px(4))
+        bar = pygame.Rect(pad + px(36), self.detail_rows[2] + px(25), inner - px(36), px(4))
         pygame.draw.rect(surface, BLUE_TONAL_HOVER, bar, border_radius=px(2))
         done = bar.copy()
         done.width = max(0, round(bar.width * min(fraction, 1.0)))
@@ -691,32 +738,16 @@ class Sidebar:
             pygame.draw.rect(surface, DIVIDER, menu, width=max(1, px(1)), border_radius=radius)
 
     def _draw_landscape(self, surface):
-        """Setup screen: land cover (Forest / Mixed / Plains) and switches for mud fields and trails."""
+        """Setup screen: land cover (Forest / Mixed / Plains), switches for mud fields and trails, and weather."""
         px, pad, mouse = self.px, self.pad, self._mouse
         pygame.draw.rect(surface, SURFACE, self.landscape_area)   # covers the map layers list
         surface.blit(self.text("Landscape", self.section_font, TEXT), (pad, self.layers_title_y))
         surface.blit(self.text("Land cover", self.small_font, SECONDARY), (pad, self.cover_caption_y))
 
-        # Segmented buttons: the chosen one is filled blue-tonal with a check, like a Material chip row.
-        radius = px(6)
-        pygame.draw.rect(surface, SURFACE, self.cover_rect, border_radius=radius)
-        for i, (key, label) in enumerate(COVER_OPTIONS):
-            rect = self.cover_rects[key]
-            chosen = self.landscape["cover"] == key
-            hover = rect.collidepoint(mouse)
-            corners = {"border_top_left_radius": radius if i == 0 else 0,
-                       "border_bottom_left_radius": radius if i == 0 else 0,
-                       "border_top_right_radius": radius if i == len(COVER_OPTIONS) - 1 else 0,
-                       "border_bottom_right_radius": radius if i == len(COVER_OPTIONS) - 1 else 0}
-            if chosen or hover:
-                fill = (BLUE_TONAL_HOVER if hover else BLUE_TONAL) if chosen else HOVER
-                pygame.draw.rect(surface, fill, rect, **corners)
-            font = self.section_font if chosen else self.body_font
-            text = self.text(label, font, BLUE if chosen else TEXT)
-            surface.blit(text, text.get_rect(center=rect.center))
-            if i:
-                pygame.draw.line(surface, DIVIDER, (rect.left, rect.top), (rect.left, rect.bottom - 1))
-        pygame.draw.rect(surface, DIVIDER, self.cover_rect, width=max(1, px(1)), border_radius=radius)
+        self._segments(surface, COVER_OPTIONS, self.cover_rects, self.cover_rect, self.landscape["cover"])
+        chosen = dict(WEATHER_OPTIONS).get(self.weather, "Clear")
+        surface.blit(self.text(f"Weather · {chosen}", self.small_font, SECONDARY), (pad, self.weather_caption_y))
+        self._apple_segments(surface, WEATHER_OPTIONS, self.weather_rects, self.weather_rect, self.weather)
 
         for key, label in LANDSCAPE_SWITCHES:
             rect = self.landscape_switch_rects[key]
@@ -727,6 +758,127 @@ class Sidebar:
             text = self.text(label, self.body_font, TEXT)
             surface.blit(text, text.get_rect(midleft=(pad, rect.centery)))
             self._switch(surface, (rect.right - pad - px(17), rect.centery), self.landscape[key])
+
+    def _segments(self, surface, options, rects, box, chosen_key):
+        """A row of segmented buttons: the chosen one is filled blue-tonal, like a Material chip row."""
+        px, mouse = self.px, self._mouse
+        radius = px(6)
+        pygame.draw.rect(surface, SURFACE, box, border_radius=radius)
+        for i, (key, label) in enumerate(options):
+            rect = rects[key]
+            chosen = chosen_key == key
+            hover = rect.collidepoint(mouse)
+            corners = {"border_top_left_radius": radius if i == 0 else 0,
+                       "border_bottom_left_radius": radius if i == 0 else 0,
+                       "border_top_right_radius": radius if i == len(options) - 1 else 0,
+                       "border_bottom_right_radius": radius if i == len(options) - 1 else 0}
+            if chosen or hover:
+                fill = (BLUE_TONAL_HOVER if hover else BLUE_TONAL) if chosen else HOVER
+                pygame.draw.rect(surface, fill, rect, **corners)
+            font = self.section_font if chosen else self.body_font
+            text = self.text(label, font, BLUE if chosen else TEXT)
+            surface.blit(text, text.get_rect(center=rect.center))
+            if i:
+                pygame.draw.line(surface, DIVIDER, (rect.left, rect.top), (rect.left, rect.bottom - 1))
+        pygame.draw.rect(surface, DIVIDER, box, width=max(1, px(1)), border_radius=radius)
+
+    def _smooth(self, size: tuple, draw) -> pygame.Surface:
+        """A small picture with smooth edges: drawn by draw(surface, k) at k times the size, then shrunk."""
+        k = 4
+        big = pygame.Surface((size[0] * k, size[1] * k), pygame.SRCALPHA)
+        draw(big, k)
+        return pygame.transform.smoothscale(big, size)
+
+    def _apple_part(self, name: str, size: tuple, color=None) -> pygame.Surface:
+        """The track, the thumb (with its soft shadow), or a weather icon, drawn once and kept."""
+        key = (name, size, color)
+        part = self._apple_parts.get(key)
+        if part is not None:
+            return part
+        px = self.px
+        if name == "track":
+            def draw(big, k):
+                pygame.draw.rect(big, APPLE_TRACK, big.get_rect(), border_radius=px(9) * k)
+        elif name == "thumb":                     # size includes room for the shadow around it
+            def draw(big, k):
+                body = big.get_rect().inflate(-px(4) * k, -px(4) * k)
+                for grow, alpha in ((px(3), 10), (px(2), 16), (px(1), 24)):    # soft shadow, a little below
+                    shadow = body.inflate(grow * k, grow * k).move(0, px(1) * k)
+                    pygame.draw.rect(big, (0, 0, 0, alpha), shadow, border_radius=(px(7) + grow) * k)
+                pygame.draw.rect(big, APPLE_THUMB_BORDER, body.inflate(k, k), border_radius=px(7) * k)
+                pygame.draw.rect(big, SURFACE, body, border_radius=px(7) * k)
+        else:
+            def draw(big, k):
+                self._weather_icon(big, name, (big.get_width() / 2, big.get_height() / 2), self.s * k, color)
+        part = self._apple_parts[key] = self._smooth(size, draw)
+        return part
+
+    def _weather_icon(self, surface, kind, center, u, color):
+        """Weather symbols like Apple's: sun, cloud with rain, cloud with fog, moon. u is one point."""
+        cx, cy = center
+        w = max(1, round(1.6 * u))
+        if kind == "CLEAR":
+            pygame.draw.circle(surface, color, (cx, cy), 3.6 * u)
+            for i in range(8):
+                a = i * math.pi / 4
+                pygame.draw.line(surface, color, (cx + math.cos(a) * 5.6 * u, cy + math.sin(a) * 5.6 * u),
+                                 (cx + math.cos(a) * 7.6 * u, cy + math.sin(a) * 7.6 * u), w)
+        elif kind == "NIGHT":
+            pygame.draw.circle(surface, color, (cx, cy), 6.5 * u)
+            pygame.draw.circle(surface, (0, 0, 0, 0), (cx + 3.6 * u, cy - 2.6 * u), 5.4 * u)
+        else:
+            top = cy - 2.5 * u                    # a cloud: two puffs on a rounded base
+            pygame.draw.circle(surface, color, (cx - 2.6 * u, top + 1.2 * u), 3.2 * u)
+            pygame.draw.circle(surface, color, (cx + 1.8 * u, top - 0.2 * u), 4.4 * u)
+            base = pygame.Rect(round(cx - 7 * u), round(top + 0.5 * u), round(14 * u), round(4.4 * u))
+            pygame.draw.rect(surface, color, base, border_radius=round(2.2 * u))
+            if kind == "RAIN":
+                for dx in (-4, 0, 4):
+                    pygame.draw.line(surface, color, (cx + (dx + 0.8) * u, cy + 4 * u),
+                                     (cx + (dx - 0.8) * u, cy + 7.5 * u), w)
+            else:
+                for i, (x0, x1) in enumerate(((-7, 5), (-4, 7))):
+                    y = cy + (4.2 + i * 2.8) * u
+                    pygame.draw.line(surface, color, (cx + x0 * u, y), (cx + x1 * u, y), w)
+
+    def _apple_segments(self, surface, options, rects, box, chosen_key):
+        """
+        A segmented control like Apple's: a grey track and a white thumb that slides to the
+        chosen option. Each option is a weather symbol, in color on the chosen one.
+        """
+        px, mouse = self.px, self._mouse
+        now = pygame.time.get_ticks() / 1000
+        dt = 0.0 if self._weather_clock is None else min(0.1, max(0.0, now - self._weather_clock))
+        self._weather_clock = now
+        target = rects[chosen_key].x
+        if self._weather_thumb_x is None:
+            self._weather_thumb_x = float(target)
+        self._weather_thumb_x += (target - self._weather_thumb_x) * (1 - math.exp(-APPLE_SLIDE * dt))
+        if abs(target - self._weather_thumb_x) < 0.5:
+            self._weather_thumb_x = float(target)
+
+        surface.blit(self._apple_part("track", box.size), box)
+        segment_w = rects[options[0][0]].width
+        thumb_left = self._weather_thumb_x
+        for i, (key, _) in enumerate(options):
+            rect = rects[key]
+            if key != chosen_key and rect.collidepoint(mouse):
+                hover = rect.inflate(-px(4), -px(4))
+                pygame.draw.rect(surface, APPLE_TRACK_HOVER, hover, border_radius=px(7))
+            # Thin lines between options, hidden next to the thumb (as on iOS).
+            if i and abs(rect.left - thumb_left) > segment_w * 0.6 and abs(rect.left - thumb_left - segment_w) > segment_w * 0.6:
+                pygame.draw.line(surface, APPLE_SEPARATOR, (rect.left, rect.top + px(8)),
+                                 (rect.left, rect.bottom - px(9)), max(1, px(1)))
+        thumb = self._apple_part("thumb", (segment_w + px(4), box.height + px(4)))
+        surface.blit(thumb, (round(thumb_left - px(2)), box.top - px(2)))
+
+        # Symbols only (the panel is too narrow for words too); the caption above names the choice.
+        icon_size = (px(22), px(22))
+        for key, _ in options:
+            rect = rects[key]
+            color = WEATHER_ICON_COLORS[key] if key == chosen_key else SECONDARY
+            icon = self._apple_part(key, icon_size, color)
+            surface.blit(icon, icon.get_rect(center=rect.center))
 
     def _chevron(self, surface, center, up: bool, color, size: float = 1.0):
         """A small ^ or v."""

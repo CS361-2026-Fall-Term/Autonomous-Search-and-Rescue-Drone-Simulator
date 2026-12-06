@@ -18,6 +18,7 @@ import pygame
 
 import config
 import satellite
+from weather import WeatherLayer
 from motion import cone_field, fade_field
 from resources import resource_path
 from sidebar import Sidebar, MIN_HEIGHT, aa_circle, make_font
@@ -46,10 +47,25 @@ def column_label(x: int) -> str:
     return name
 
 
-def label_step(spacing: float, label_size: float) -> int:
-    """Label every n-th tile (1, 2, 5, 10, ...) so labels spaced `spacing` apart never overlap."""
+def outside_of(outer: pygame.Rect, inner: pygame.Rect) -> list:
+    """Up to four rectangles that together cover outer except for inner."""
+    inner = inner.clip(outer)
+    if inner.width <= 0 or inner.height <= 0:
+        return [outer]
+    areas = [pygame.Rect(outer.left, outer.top, outer.width, inner.top - outer.top),        # above
+             pygame.Rect(outer.left, inner.bottom, outer.width, outer.bottom - inner.bottom),  # below
+             pygame.Rect(outer.left, inner.top, inner.left - outer.left, inner.height),     # left
+             pygame.Rect(inner.right, inner.top, outer.right - inner.right, inner.height)]   # right
+    return [a for a in areas if a.width > 0 and a.height > 0]
+
+
+def label_step(spacing: float, label_size: float, smallest: int = 1) -> int:
+    """
+    Label every n-th tile (1, 2, 5, 10, ...) so labels spaced `spacing` apart never overlap,
+    and at least every `smallest`-th tile.
+    """
     for n in (1, 2, 5, 10, 20, 50, 100):
-        if n * spacing >= label_size:
+        if n >= smallest and n * spacing >= label_size:
             return n
     return 100
 FOV_COLOR = (66, 133, 244, 100)       # view cone, like the beam on Google Maps' location dot
@@ -85,7 +101,7 @@ CAMERA_SETTLE = 0.15            # seconds the view must be still before the map 
 DETAIL_PIXELS = 3_000_000       # the map picture is painted this big (about), so zooming in stays sharp
 DETAIL_TILE_RANGE = (8, 48)     # pixels per tile in that picture, smallest and largest
 PREVIEW_SHARE = 0.45            # a quick, smaller picture (this share of the detail per tile) shows first
-PREVIEW_FADE = 1.5              # seconds: the full-detail picture fades in over the preview
+PREVIEW_FADE = 1.5              # seconds: the full-detail picture fades in over the preview (eased)
 SEARCHED_DETAIL = 4             # pixels per tile the searched-area mask is drawn at before smoothing
 SEARCHED_SOFTNESS = 2           # blur radius in those pixels: rounds off the tile steps at the edge
 
@@ -151,6 +167,7 @@ class Renderer:
         self.fps = 0.0         # game.py puts the FPS here so we can show it
         self.mouse_pos = (0, 0)
         self.cone_shade = None   # cone brightness over the map, CONE_DETAIL points per tile, eased over time
+        self.cone_view = None    # (brightness block, screen corner, screen size) of the cone this frame, for night lights
 
         # PBI-10: the map is painted once and saved here. Painted again only when it changes.
         self._satellite = None        # satellite picture of the current map
@@ -163,8 +180,14 @@ class Renderer:
         self._pending = None          # (satellite key, preview future, full future) while nothing shows yet
         self._refining = None         # (satellite key, full future) while the preview shows
         self._fade = None             # (old map view, start time) while the full picture fades in
+        self.weather_layer = WeatherLayer()   # rain, fog or night drawn over the map
+        self.map_shown = False                # False while "Loading map…" shows: no weather until the map is there
         self._composite = None        # whole map at full detail with its tint and contour layers
         self._composite_key = None
+        self._tint = None             # elevation or probability colors at full detail, see-through
+        self._tint_key = None
+        self._layer_parts = []        # tint and contours for the part in view, drawn over the weather
+        self._layer_key = None
         self._static = None           # panel background and surround (they don't move with the map)
         self._static_key = None
         self._searched_cache = (None, None)   # (key, picture) for the smooth searched-area shade
@@ -270,7 +293,10 @@ class Renderer:
                                     round(self.map_width * t), round(self.map_height * t))
         self.view_rect = self.map_rect.clip(area)   # the part of the map that's on screen
 
-        if self._icon_tile is None or abs(self._icon_tile - t) > 0.01 * t:
+        # While a zoom is gliding, pictures are only resized every 8% (resizing them every frame
+        # is slow); once it settles they're resized to fit exactly.
+        tolerance = 0.08 if self.zoom != self.target_zoom else 0.01
+        if self._icon_tile is None or abs(self._icon_tile - t) > tolerance * t:
             self._scale_icons(t)
         self.route_w = max(3, round(t * 0.25))
 
@@ -412,7 +438,13 @@ class Renderer:
     # --- Drawing ---
 
     def draw(self, sim, selecting, select_end, lkp=False):
-        self.screen.blit(self._get_backdrop(sim.terrain), (0, 0))
+        on_top = self._layers_over_weather(getattr(sim, "weather", "CLEAR"))
+        # While zooming or dragging the backdrop changes every frame: draw it straight onto the
+        # screen rather than into a kept copy first (that copy is a whole extra window of pixels).
+        backdrop = self._get_backdrop(sim.terrain, with_layers=not on_top,
+                                      target=self.screen if self.camera_moving else None)
+        if backdrop is not self.screen:
+            self.screen.blit(backdrop, (0, 0))
         if self._fade is not None:                 # the preview fading out over the full picture
             old, start = self._fade
             done = (time.perf_counter() - start) / PREVIEW_FADE
@@ -424,20 +456,27 @@ class Renderer:
                 self.screen.blit(old, self.view_rect, self.view_rect)
 
         self.screen.set_clip(self.view_rect)   # zoomed in, the map runs past the window: keep it off the panel
-        if sim.mission:
-            if self.views["searched"]:
-                self._draw_searched(sim.mission.searched)
-            if self.views["targets"]:
-                self._fill_tiles(sim.targets, QUEUED_TARGET_COLOR)
-                if sim.current_target is not None:
-                    self._fill_tiles([sim.current_target], TARGET_COLOR)
-            self._draw_smooth_fov(sim, sim.terrain)
-            if self.views["route"]:
-                self._draw_route(sim)
-            if sim.mission_summary is not None:
-                self._draw_traveled_path(sim.mission_summary["traveled_path"])
-            self._draw_objects(sim.mission)
-            self._draw_drone(sim)
+        weather = getattr(sim, "weather", "CLEAR") if self.map_shown else "CLEAR"   # none until the map shows
+        if self._layers_over_weather(weather):
+            # An elevation or probability layer is on: the weather goes under it, so its colors
+            # stay bright, and the drone and markers go on top as usual.
+            if sim.mission and weather == "NIGHT":
+                self._draw_smooth_fov(sim, sim.terrain)      # where the drone's light goes (draws nothing at night)
+            self.weather_layer.draw_ground(self.screen, self, sim, weather)
+            if weather == "FOG":
+                self.weather_layer.draw_air(self.screen, self, weather)
+            self._draw_layers(sim.terrain)
+            self._draw_mission(sim, cone=weather != "NIGHT")
+            if sim.mission:
+                self._draw_drone(sim)
+            if weather == "RAIN":
+                self.weather_layer.draw_air(self.screen, self, weather)
+        else:
+            self._draw_mission(sim)
+            self.weather_layer.draw_ground(self.screen, self, sim, weather)   # under the drone
+            if sim.mission:
+                self._draw_drone(sim)
+            self.weather_layer.draw_air(self.screen, self, weather)           # rain and fog over it
 
         self._draw_select(selecting, select_end)
         if self.hovered is not None:
@@ -457,44 +496,90 @@ class Renderer:
                         setup_person_type=sim.person_type if lkp else None,
                         elapsed_minutes=sim.elapsed_minutes if lkp else None,
                         setup_map_size=getattr(sim, "requested_size", None) if lkp else None,
-                        setup_landscape=getattr(sim, "requested_landscape", None) if lkp else None)
+                        setup_landscape=getattr(sim, "requested_landscape", None) if lkp else None,
+                        setup_weather=getattr(sim, "weather", None) if lkp else None,
+                        weather=None if lkp else getattr(sim, "weather", None))
+
+    def _draw_mission(self, sim, cone: bool = True):
+        """Searched area, targets, camera cone, route, path flown and objects."""
+        if not sim.mission:
+            return
+        if self.views["searched"]:
+            self._draw_searched(sim.mission.searched)
+        if self.views["targets"]:
+            self._fill_tiles(sim.targets, QUEUED_TARGET_COLOR)
+            if sim.current_target is not None:
+                self._fill_tiles([sim.current_target], TARGET_COLOR)
+        if cone:
+            self._draw_smooth_fov(sim, sim.terrain)
+        if self.views["route"]:
+            self._draw_route(sim)
+        if sim.mission_summary is not None:
+            self._draw_traveled_path(sim.mission_summary["traveled_path"])
+        self._draw_objects(sim.mission)
 
     # --- Map picture (cached) ---
 
-    def _get_backdrop(self, terrain) -> pygame.Surface:
+    def _get_backdrop(self, terrain, with_layers: bool = True, target=None) -> pygame.Surface:
         """
         Panel, surround and the visible part of the map (satellite plus any tint or contour
         layer). The map picture is painted once, big, and the part in view is scaled to the
         screen: quickly while zooming or dragging, smoothly once the view is still.
+        Given a target (the screen, while the camera moves), it's drawn there and not kept.
         """
         satellite_key = (id(terrain), terrain.version, id(terrain.terrain), self.detail_tile)
         if self._refining is not None:
             self._finish_refining(satellite_key)
         if satellite_key != self._satellite_key and not self._paint_satellite(terrain, satellite_key):
+            self.map_shown = False
             return self._placeholder_backdrop()
+        self.map_shown = True
 
-        composite = self._get_composite(terrain, satellite_key)
+        composite = self._get_composite(terrain, satellite_key, with_layers)
         static = self._get_static(satellite_key)
         quality = "fast" if self.camera_moving else "smooth"
         key = (self._composite_key, self._static_key, self.map_x_offset, self.map_y_offset,
                self.tile_w, quality)
+        if target is not None:
+            # Only around the map: the map is drawn over the rest straight after.
+            inside = self.view_rect.inflate(-2, -2)
+            for area in outside_of(target.get_rect(), inside):
+                target.blit(static, area, area)
+            self._draw_map_frame(target, composite, quality)
+            self._backdrop_key = None           # what's kept is out of date now
+            return target
         if key != self._backdrop_key:
             backdrop = static.copy()
-            self._blit_map_layer(backdrop, composite, composite.get_width() / self.map_width,
-                                 smooth=quality == "smooth")
-            backdrop.set_clip(self.map_area)   # zoomed in, the map's edge can be under the panel: don't draw it there
-            pygame.draw.rect(backdrop, (0, 0, 0), self.map_rect.inflate(2, 2), 1)   # thin edge around the map
-            backdrop.set_clip(None)
-            self.panel.draw_shadow(backdrop)
+            self._draw_map_frame(backdrop, composite, quality)
             self._backdrop = backdrop
             self._backdrop_key = key
         return self._backdrop
 
+    def _draw_map_frame(self, target, composite, quality: str):
+        """The part of the map in view, its thin edge, and the panel's shadow falling on it."""
+        self._blit_map_layer(target, composite, composite.get_width() / self.map_width,
+                             smooth=quality == "smooth")
+        target.set_clip(self.map_area)   # zoomed in, the map's edge can be under the panel: don't draw it there
+        pygame.draw.rect(target, (0, 0, 0), self.map_rect.inflate(2, 2), 1)   # thin edge around the map
+        target.set_clip(None)
+        self.panel.draw_shadow(target)
+
     def _blit_map_layer(self, target, picture, px_per_tile: float, smooth: bool):
         """Draw the on-screen part of a whole-map picture (px_per_tile pixels per tile) onto target."""
+        part = self._map_layer_part(picture, px_per_tile, smooth)
+        if part is None:
+            return
+        scaled, corner = part
+        clip = target.get_clip()
+        target.set_clip(self.view_rect)
+        target.blit(scaled, corner)
+        target.set_clip(clip)
+
+    def _map_layer_part(self, picture, px_per_tile: float, smooth: bool):
+        """The on-screen part of a whole-map picture, scaled to the screen: (picture, corner) or None."""
         view = self.view_rect
         if view.width <= 0 or view.height <= 0:
-            return
+            return None
         s = px_per_tile / self.tile_w            # picture pixels per screen pixel
         src = pygame.Rect(math.floor((view.left - self.map_x_offset) * s),
                           math.floor((view.top - self.map_y_offset) * s), 0, 0)
@@ -502,38 +587,88 @@ class Renderer:
         src.height = math.ceil((view.bottom - self.map_y_offset) * s) - src.top
         src = src.clip(picture.get_rect())
         if src.width <= 0 or src.height <= 0:
-            return
+            return None
         dest = pygame.Rect(round(self.map_x_offset + src.left / s), round(self.map_y_offset + src.top / s),
                            max(1, round(src.width / s)), max(1, round(src.height / s)))
         part = picture.subsurface(src)
         scaled = (pygame.transform.smoothscale(part, dest.size) if smooth
                   else pygame.transform.scale(part, dest.size))
-        clip = target.get_clip()
-        target.set_clip(view)
-        target.blit(scaled, dest.topleft)
-        target.set_clip(clip)
+        return scaled, dest.topleft
 
-    def _get_composite(self, terrain, satellite_key) -> pygame.Surface:
-        """The whole map at full detail: satellite, plus the elevation or probability tint and contours."""
-        tint = None
+    def _tint_choice(self):
+        """Which color layer is on: "elevation", "probability" or None."""
         if self.views["elevation"]:
-            tint = "elevation"
-        elif self.views["probability"] and self.probability_map is not None:
-            tint = "probability"
-        key = (satellite_key, tint, id(self.probability_map), self.views["contours"])
-        if key != self._composite_key:
-            composite = self._satellite.copy()
+            return "elevation"
+        if self.views["probability"] and self.probability_map is not None:
+            return "probability"
+        return None
+
+    def _layers_over_weather(self, weather: str) -> bool:
+        """True when weather is showing and a color or contour layer is on: those are drawn over the weather."""
+        return weather != "CLEAR" and (self._tint_choice() is not None or self.views["contours"])
+
+    def _get_tint(self, terrain, tint) -> pygame.Surface:
+        """The elevation or probability colors over the whole map, at full detail (see-through)."""
+        key = (self._satellite_key, tint, id(self.probability_map))
+        if key != self._tint_key:
             if tint == "elevation":
                 low, high = config.MIN_ELEVATION, config.MAX_ELEVATION
-                composite.blit(self._tint_layer(terrain.elevation, lambda e: (e - low) / (high - low)), (0, 0))
-            elif tint == "probability":
+                self._tint = self._tint_layer(terrain.elevation, lambda e: (e - low) / (high - low))
+            else:
                 p_max = self.p_max or 1.0
-                composite.blit(self._tint_layer(self.probability_map, lambda p: p / p_max), (0, 0))
-            if self.views["contours"]:
-                composite.blit(self._contours, (0, 0))
+                self._tint = self._tint_layer(self.probability_map, lambda p: p / p_max)
+            self._tint_key = key
+        return self._tint
+
+    def _get_composite(self, terrain, satellite_key, with_layers: bool = True) -> pygame.Surface:
+        """
+        The whole map at full detail: satellite, plus the elevation or probability tint and
+        contours (unless with_layers is False: then they're drawn over the weather instead).
+        """
+        tint = self._tint_choice() if with_layers else None
+        contours = self.views["contours"] and with_layers
+        key = (satellite_key, tint, id(self.probability_map), contours)
+        if key != self._composite_key:
+            if tint is None and not contours:
+                composite = self._satellite
+            else:
+                composite = self._satellite.copy()
+                if tint is not None:
+                    composite.blit(self._get_tint(terrain, tint), (0, 0))
+                if contours:
+                    composite.blit(self._contours, (0, 0))
             self._composite = composite
             self._composite_key = key
         return self._composite
+
+    def _draw_layers(self, terrain):
+        """The color and contour layers for the part of the map in view, drawn over the weather."""
+        tint = self._tint_choice()
+        quality = "fast" if self.camera_moving else "smooth"
+        key = (self._satellite_key, tint, id(self.probability_map), self.views["contours"],
+               self.map_x_offset, self.map_y_offset, self.tile_w, quality, self.view_rect.size)
+        if key != self._layer_key:
+            self._layer_parts = []
+            px_per_tile = self._satellite.get_width() / self.map_width
+            if tint is not None:
+                part = self._map_layer_part(self._get_tint(terrain, tint), px_per_tile,
+                                            quality == "smooth")
+                if part is not None:
+                    # See-through per pixel rather than as a whole: pygame blends that about 3x faster.
+                    colors = part[0].convert_alpha()
+                    colors.set_alpha(255)                    # blend per pixel only (None would stop blending)
+                    pygame.surfarray.pixels_alpha(colors)[:] = TINT_ALPHA
+                    self._layer_parts.append((colors, part[1]))
+            if self.views["contours"]:
+                part = self._map_layer_part(self._contours, px_per_tile, quality == "smooth")
+                if part is not None:
+                    self._layer_parts.append(part)
+            self._layer_key = key
+        clip = self.screen.get_clip()
+        self.screen.set_clip(self.view_rect)
+        for picture, corner in self._layer_parts:
+            self.screen.blit(picture, corner)
+        self.screen.set_clip(clip)
 
     def _get_static(self, satellite_key) -> pygame.Surface:
         """Panel background and the blurred surround: these don't move when the map zooms or pans."""
@@ -708,7 +843,7 @@ class Renderer:
         """
         The coordinate labels in view, as (columns, rows): lists of (text, screen position along
         the edge), each over the middle of its column or row. Every column or row is labelled
-        when there's room, else every 2nd, 5th, 10th, ... so the labels never overlap. Labels
+        at the closest zoom, else every 2nd, 5th, 10th, ... so the labels never overlap. Labels
         that would land in the top-left corner, where the two bands meet, are left out.
         """
         view, t, u = self.view_rect, self.tile_w, self.ui_scale
@@ -717,7 +852,9 @@ class Renderer:
         gap = COORD_MIN_GAP * u
         columns, rows = [], []
         widest = font.size(column_label(self.map_width - 1))[0]
-        step = label_step(t, widest + gap)
+        # Every 2nd column and row, so it doesn't look cluttered; every one only at the closest zoom.
+        smallest = 1 if self.zoom >= MAX_ZOOM * 0.99 else 2
+        step = label_step(t, widest + gap, smallest)
         first = max(0, math.floor((view.left - self.map_x_offset) / t))
         last = min(self.map_width - 1, math.ceil((view.right - self.map_x_offset) / t))
         for x in range(first - first % step, last + 1, step):
@@ -725,7 +862,7 @@ class Renderer:
             half = font.size(column_label(x))[0] / 2
             if side.right + half <= cx and cx + half <= view.right:
                 columns.append((column_label(x), cx))
-        step = label_step(t, font.get_height() + gap / 2)
+        step = label_step(t, font.get_height() + gap / 2, smallest)
         first = max(0, math.floor((view.top - self.map_y_offset) / t))
         last = min(self.map_height - 1, math.ceil((view.bottom - self.map_y_offset) / t))
         half = font.get_height() / 2
@@ -778,8 +915,7 @@ class Renderer:
         color = COORD_ON if self.show_coords else (60, 64, 67)
         text = self.coords_button_font.render("A1", True, color)
         self.screen.blit(text, text.get_rect(center=box.center))
-        pygame.draw.rect(self.screen, (218, 220, 224), box, max(1, round(u)), border_radius=radius)    
-
+        pygame.draw.rect(self.screen, (218, 220, 224), box, max(1, round(u)), border_radius=radius)
 
     def _draw_zoom_control(self):
         """+ and - buttons stacked in one rounded white box, like Google Maps."""
@@ -856,7 +992,7 @@ class Renderer:
                     (self.map_width * d, self.map_height * d))
             picture = small
             self._searched_cache = (key, picture)
-            self._blit_map_layer(self.screen, picture, SEARCHED_DETAIL, smooth=not self.camera_moving)
+        self._blit_map_layer(self.screen, picture, SEARCHED_DETAIL, smooth=not self.camera_moving)
 
     def _fill_tiles(self, cells, color: tuple, outline: bool = True):
         """Shade tiles with a see-through color, optionally with a solid edge."""
@@ -899,27 +1035,34 @@ class Renderer:
         bottom = min(terrain.height, int(pos[1]) + reach + 2)
         target = np.zeros(shape)
         target[top * d:bottom * d, left * d:right * d] = cone_field(
-            pos, sim.drone.angle, left, top, right - left, bottom - top, d)
+            pos, sim.drone.angle, left, top, right - left, bottom - top, d,
+            depth=getattr(sim.mission, "view_depth", 5))     # shorter in fog and at night
 
-        shade = fade_field(self.cone_shade, target, self.frame_dt)
+        night = getattr(sim, "weather", "CLEAR") == "NIGHT" and self.map_shown
+        # At night the drone's light is the cone: it follows the drone exactly, without the fading trail.
+        shade = target if night else fade_field(self.cone_shade, target, self.frame_dt)
         shade[shade < 0.004] = 0.0
         self.cone_shade = shade
 
         rows = np.flatnonzero(shade.any(axis=1))
         cols = np.flatnonzero(shade.any(axis=0))
+        self.cone_view = None
         if not len(rows):
             return
         # Whole tiles around the lit area, so the picture lines up with the map.
         t0, t1 = rows[0] // d, rows[-1] // d + 1
         l0, l1 = cols[0] // d, cols[-1] // d + 1
         block = shade[t0 * d:t1 * d, l0 * d:l1 * d]
+        corner = self.tile_rect((l0, t0)).topleft
+        size = (round((l1 - l0) * self.tile_w), round((t1 - t0) * self.tile_h))
+        self.cone_view = (block, corner, size)
+        if night:
+            return                                      # at night the drone's light shows the cone instead
         picture = pygame.Surface((block.shape[1], block.shape[0]), pygame.SRCALPHA)
         picture.fill((*FOV_COLOR[:3], 0))
         alpha = pygame.surfarray.pixels_alpha(picture)
         alpha[:] = np.round(block.T * FOV_COLOR[3]).astype(np.uint8)
         del alpha                                       # unlock the surface
-        corner = self.tile_rect((l0, t0)).topleft
-        size = (round((l1 - l0) * self.tile_w), round((t1 - t0) * self.tile_h))
         self.screen.blit(pygame.transform.smoothscale(picture, size), corner)
 
     def _draw_route(self, sim):

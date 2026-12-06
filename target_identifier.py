@@ -54,6 +54,35 @@ DRONE_TREE_MULTIPLIERS = {
 }
 DEFAULT_DRONE_TYPE = "STANDARD"
 
+# How the weather changes what the drone can see: (how many tiles its camera cone reaches,
+# share of visibility left). Looking straight down at its own tile always works.
+WEATHER_EFFECTS = {
+    "CLEAR": (5, 1.00),
+    "RAIN":  (5, 0.85),   # rain on the lens: open ground is still clear, under trees it's much harder
+    "FOG":   (3, 0.80),   # it can't see far
+    "NIGHT": (4, 0.75),   # only as far as its lights reach, and dimmer: trees hide almost everything
+}
+
+
+def weather_effects(weather: str) -> tuple:
+    """(cone reach in tiles, share of visibility left) for this weather; unknown weather is clear."""
+    return WEATHER_EFFECTS.get(weather, WEATHER_EFFECTS["CLEAR"])
+
+
+
+WEATHER_LABELS = {"CLEAR": "Clear", "RAIN": "Rain", "FOG": "Fog", "NIGHT": "Night"}
+
+
+def weather_label(weather: str) -> str:
+    """The weather's name for the panel and the log, e.g. "Fog"."""
+    return WEATHER_LABELS.get(weather, "Clear")
+
+
+def weather_reach_text(weather: str) -> str:
+    """What the weather lets the drone see, for the panel, e.g. "3 tiles · 80%"."""
+    depth, clarity = weather_effects(weather)
+    return f"Sees {depth} tiles · {round(clarity * 100)}% clear"
+
 DIRECTIONS = {
     "N":  (0, -1),
     "NE": (1, -1),
@@ -379,7 +408,8 @@ def tree_factor(drone_type: str = DEFAULT_DRONE_TYPE) -> float:
     """How much visibility one tree keeps for this drone type (0 to 1)."""
     return min(1.0, TREE_FACTOR * DRONE_TREE_MULTIPLIERS[drone_type])
   
-def get_visibility(grid, drone_pos: tuple, cell: tuple, heading: str, drone_type: str = DEFAULT_DRONE_TYPE) -> int:
+def get_visibility(grid, drone_pos: tuple, cell: tuple, heading: str, drone_type: str = DEFAULT_DRONE_TYPE,
+                   clarity: float = 1.0) -> int:
     """
     Return visibility from 0 to 100 for a target cell.
 
@@ -387,6 +417,7 @@ def get_visibility(grid, drone_pos: tuple, cell: tuple, heading: str, drone_type
     A mountain peak (BLOCKING_TILES) on the path blocks visibility completely; the drone
     flies above ordinary mountain tiles, so they don't block its view.
     Terrain in the target cell itself does not count.
+    clarity: share of visibility the weather leaves (see WEATHER_EFFECTS).
     """
     visibility = 100
     factor = tree_factor(drone_type)
@@ -400,7 +431,7 @@ def get_visibility(grid, drone_pos: tuple, cell: tuple, heading: str, drone_type
         if tile == TREE:
             visibility *= factor
 
-    return int(visibility)
+    return int(round(visibility * clarity, 6))
 
 
 def classify(obj_type: str, visibility: int):
@@ -412,7 +443,8 @@ def classify(obj_type: str, visibility: int):
     else:
         return None
 
-def scan(grid, objects: dict, drone_pos: tuple, heading: str, depth: int = 5, half_width: int = 2, drone_type: str = DEFAULT_DRONE_TYPE) -> list:
+def scan(grid, objects: dict, drone_pos: tuple, heading: str, depth: int = 5, half_width: int = 2,
+         drone_type: str = DEFAULT_DRONE_TYPE, clarity: float = 1.0) -> list:
     """
     Scan cells in the drone's FOV.
 
@@ -441,7 +473,7 @@ def scan(grid, objects: dict, drone_pos: tuple, heading: str, depth: int = 5, ha
         if cell not in objects:
             continue
 
-        visibility = get_visibility(grid, drone_pos, cell, heading, drone_type)
+        visibility = get_visibility(grid, drone_pos, cell, heading, drone_type, clarity)
         reported_type = classify(objects[cell], visibility)
 
         if reported_type is not None:
@@ -450,7 +482,8 @@ def scan(grid, objects: dict, drone_pos: tuple, heading: str, depth: int = 5, ha
     return detections
 
 
-def inspect(grid, objects: dict, drone_pos: tuple, target: tuple, drone_type: str = DEFAULT_DRONE_TYPE):
+def inspect(grid, objects: dict, drone_pos: tuple, target: tuple, drone_type: str = DEFAULT_DRONE_TYPE,
+            clarity: float = 1.0):
     """
     Take a close look at one target cell, ignoring the cone.
 
@@ -467,7 +500,7 @@ def inspect(grid, objects: dict, drone_pos: tuple, target: tuple, drone_type: st
         return classify(objects[target], 100)
 
     heading = heading_toward(drone_pos, target)
-    visibility = get_visibility(grid, drone_pos, target, heading, drone_type)
+    visibility = get_visibility(grid, drone_pos, target, heading, drone_type, clarity)
     return classify(objects[target], visibility)
 
 

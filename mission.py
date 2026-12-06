@@ -22,6 +22,7 @@ from target_identifier import (
     get_visibility,
     DETECT_THRESHOLD,
     is_person,
+    weather_effects,
 )
 from probability import tile_score
 
@@ -31,7 +32,8 @@ PERSON_LABELS = {"CLIMBER": "Mountain climber", "HIKER": "Hiker",
 
 
 class Mission:
-    def __init__(self, grid, objects: dict, heading: str = "S", probability: list = None):
+    def __init__(self, grid, objects: dict, heading: str = "S", probability: list = None,
+                 weather: str = "CLEAR"):
         """
         Args:
             grid: Rows of tile codes or Tile objects, indexed grid[y][x].
@@ -39,6 +41,7 @@ class Mission:
             heading: Starting heading of the drone.
             probability: Optional probability[y][x] of the person being on each tile.
                 If None, the drone explores the nearest unseen tile first.
+            weather: CLEAR, RAIN, FOG or NIGHT: how far and how well the drone can see.
         """
         self.grid = grid
         self.objects = objects
@@ -58,28 +61,36 @@ class Mission:
         self.searched = set()        # tiles the drone has had in view
         self.last_step = None        # (dx, dy) of the previous move, for smooth turning
 
+        self.set_weather(weather)
+
         self.total_grid_size = len(self.grid) * len(self.grid[0])
         self.percent_searched = 0.0
+
+    def set_weather(self, weather: str):
+        """How far the camera cone reaches and how much the drone can make out (target_identifier.WEATHER_EFFECTS)."""
+        self.weather = weather
+        self.view_depth, self.clarity = weather_effects(weather)
 
     # --- Called by the game ---
 
     def look(self, pos: tuple):
         """Scan from pos with the current heading. Use at mission start."""
         # The cone always follows the drone, even after the person is found.
-        self.last_fov = get_fov_cells(pos, self.heading, get_grid_size(self.grid))
+        self.last_fov = get_fov_cells(pos, self.heading, get_grid_size(self.grid), depth=self.view_depth)
         if self.found is not None:
             return None
 
         # Only count tiles the drone could actually detect something on.
         self.searched.update(
             cell for cell in self.last_fov
-            if get_visibility(self.grid, pos, cell, self.heading) >= DETECT_THRESHOLD
+            if get_visibility(self.grid, pos, cell, self.heading, clarity=self.clarity) >= DETECT_THRESHOLD
         )
         self.searched.add(pos)
 
         self.percent_searched = (len(self.searched) / self.total_grid_size) * 100
 
-        detections = scan(self.grid, self.objects, pos, self.heading)
+        detections = scan(self.grid, self.objects, pos, self.heading,
+                          depth=self.view_depth, clarity=self.clarity)
         self.last_detections = detections
         self._record(detections)
 
@@ -123,7 +134,7 @@ class Mission:
             self.inspect_from = None
             self.investigated.add(poi)
 
-            reported = inspect(self.grid, self.objects, pos, poi)
+            reported = inspect(self.grid, self.objects, pos, poi, clarity=self.clarity)
             if reported is not None:
                 self.known[poi] = reported
 

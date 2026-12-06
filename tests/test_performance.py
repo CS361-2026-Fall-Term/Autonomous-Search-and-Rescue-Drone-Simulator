@@ -83,3 +83,47 @@ def test_full_click_under_limit():
         grid, free, _ = make_grid(seed)
         pairs = far_pairs(free, random.Random(seed))
         assert worst_ms(click, pairs) < LIMIT_MS, f"seed {seed}"
+
+# --- Smooth frames ---
+
+def test_lidar_scan_sees_the_same_spots_without_checking_the_whole_range():
+    from sensor import LidarSensor
+
+    class Grid:
+        def __init__(self, width, height, rng):
+            self.width, self.height = width, height
+            self.grid = [[rng.randint(0, 1) for _ in range(width)] for _ in range(height)]
+
+    def every_spot_in_range(grid, radius, x, y):          # the slow way: check every spot in range
+        seen = {}
+        for dy in range(-radius, radius + 1):
+            for dx in range(-radius, radius + 1):
+                nx, ny = x + dx, y + dy
+                if abs(dx) + abs(dy) <= radius and 0 <= nx < grid.width and 0 <= ny < grid.height:
+                    seen[(nx, ny)] = grid.grid[ny][nx]
+        return seen
+
+    rng = random.Random(1)
+    for _ in range(100):
+        grid = Grid(rng.randint(1, 25), rng.randint(1, 25), rng)
+        radius = rng.choice([0, 1, 4, 10, 100])
+        x, y = rng.randrange(grid.width), rng.randrange(grid.height)
+        assert LidarSensor(radius).scan(grid, x, y) == every_spot_in_range(grid, radius, x, y)
+
+    # The drone's lidar reaches the whole map: one scan must not cost a stutter.
+    grid = Grid(100, 80, rng)
+    t0 = time.perf_counter()
+    LidarSensor(config.DRONE_SENSOR_RADIUS).scan(grid, 50, 40)
+    assert (time.perf_counter() - t0) * 1000 < 8
+
+
+def test_outside_of_covers_everything_but_the_middle():
+    import pygame
+    from renderer import outside_of
+    outer, inner = pygame.Rect(0, 0, 100, 60), pygame.Rect(30, 10, 50, 40)
+    areas = outside_of(outer, inner)
+    covered = {(x, y) for a in areas for x in range(a.left, a.right) for y in range(a.top, a.bottom)}
+    expected = {(x, y) for x in range(100) for y in range(60) if not inner.collidepoint(x, y)}
+    assert covered == expected
+    assert sum(a.width * a.height for a in areas) == len(expected)     # no overlaps
+    assert outside_of(outer, pygame.Rect(200, 200, 5, 5)) == [outer]  # nothing in the way
