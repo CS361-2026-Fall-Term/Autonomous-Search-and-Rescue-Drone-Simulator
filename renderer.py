@@ -11,6 +11,7 @@ resize() lays everything out again for the new size.
 import os
 import math
 import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -22,6 +23,7 @@ from weather import WeatherLayer
 from motion import cone_field, fade_field
 from resources import resource_path
 from sidebar import Sidebar, MIN_HEIGHT, aa_circle, make_font
+import minimap
 
 IMAGE_DIR = resource_path("images")
 
@@ -91,6 +93,16 @@ DRONE_IMAGE_FACING = 90         # direction the drone image faces as drawn (90 =
 DRONE_WIDTH_TILES = 1.1         # drone image width, in tiles; height keeps the image's own proportions
 ICON_HEIGHT_TILES = 1.75        # height of the person, animal, rock, and "?" icons, in tiles
 ROTATION_STEP = 5               # rotated drone images are cached every 5 degrees
+# The drone is drawn bigger the higher it flies (closer to the viewer looking down from above):
+DRONE_SCALE_LOW = 0.6           # size at lake level...
+DRONE_SCALE_HIGH = 1.45         # ...and at DRONE_SCALE_ALTITUDE metres and above
+DRONE_SCALE_ALTITUDE = 450.0
+DRONE_SCALE_NEAR_GROUND = 0.72  # and smaller still as it comes down to the ground (x this at 0 m above it)
+DRONE_SIZE_STEP = 0.03          # sizes are cached in steps of this
+# Under the trees: the crowns are drawn over the drone, see-through in leafy patches.
+LEAF_NOISE_SIZE = 128           # pixels of the tiling leaf pattern
+LEAF_NOISE_PER_TILE = 22        # leaf pattern pixels per map tile (leaves stay put on the map as it moves)
+LEAF_ALPHA = (95, 225)          # how much the crowns hide the drone, in gaps and in thick leaves
 CONE_DETAIL = 6                 # points per tile the smooth cone is drawn at
 # Zoom and pan (Google Maps style): wheel or +/- buttons zoom smoothly, dragging moves the map.
 MAX_ZOOM = 3.0                  # closest zoom, times the size that fits the window
@@ -107,6 +119,18 @@ SEARCHED_SOFTNESS = 2           # blur radius in those pixels: rounds off the ti
 
 # Layers the operator can switch on and off (keys in game.py).
 VIEWS = ("elevation", "contours", "targets", "searched", "probability", "route")
+# Presentation styles (see sim_manager.VIEW_STYLES): each switches a set of layers on.
+STYLE_VIEWS = {
+    "terrain": {},
+    "heatmap": {"probability"},
+    "obstacles": {"elevation", "contours"},
+    "tactical": {"searched", "route", "targets"},
+}
+PICTURE_CACHE = 6                     # painted maps kept, so switching between simulations is instant
+BLOCKED_COLOR = (217, 48, 37)         # tiles above the drone's ceiling
+EXCLUDED_COLOR = (120, 20, 20)        # areas the operator ruled out
+LAUNCH_COLOR = (30, 142, 62)
+LKP_COLOR = (234, 67, 53)
 VIEWS_ON_AT_START = {}
 EXCLUSIVE_VIEWS = {"elevation": "probability", "probability": "elevation"}   # both tint the map
 
@@ -141,7 +165,7 @@ def paint_map(codes, elevation, moisture, tile: int, seed: int, tree_height=None
 
 class Renderer:
     def __init__(self, screen: pygame.Surface, map_width: int, map_height: int, sidebar_width: int,
-                 ui_scale: float = 1.0, background_bake: bool = False):
+                 ui_scale: float = 1.0, background_bake: bool = False, right_width: int = 0):
         """
         Args:
             sidebar_width: Panel width in points; multiplied by ui_scale.
@@ -149,7 +173,16 @@ class Renderer:
                 controls are drawn sharp and at the same physical size.
             background_bake: Paint new maps on a worker thread so the window never
                 freezes; a placeholder shows until the picture is ready.
+            right_width: Operator panel width in points on the right of the map (0: none).
         """
+        self.right_points = right_width
+        self.operator = None          # operator_panel.OperatorPanel, made in resize()
+        self.style = "terrain"        # presentation style (see STYLE_VIEWS)
+        self.tool_preview = None      # (tiles, color) under the mouse for the current map tool
+        self.select_color = None      # color of the box being dragged (None: the default blue)
+        self.panel_info = None        # what game.py wants the operator panel to show this frame
+        self._pictures = OrderedDict()   # satellite key -> (satellite, contours), most recent last
+        self._overlay_cache = {}
         self.map_width = map_width
         self.map_height = map_height
         self.sidebar_points = sidebar_width
@@ -236,9 +269,11 @@ class Renderer:
         self.screen = screen
         width, height = screen.get_size()
         panel_w = min(round(self.sidebar_points * self.ui_scale), width // 2)
+        right_w = min(round(self.right_points * self.ui_scale), max(0, (width - panel_w) // 2))
+        self.right_rect = pygame.Rect(width - right_w, 0, right_w, height)
 
-        # The map fits right of the panel at zoom 1 (square tiles); zooming scales it from there.
-        area = pygame.Rect(panel_w, 0, width - panel_w, height)
+        # The map fits between the panels at zoom 1 (square tiles); zooming scales it from there.
+        area = pygame.Rect(panel_w, 0, width - panel_w - right_w, height)
         self.map_area = area
         self.base_tile = max(4.0, min(area.width / self.map_width, area.height / self.map_height))
         fit = pygame.Rect(0, 0, round(self.base_tile * self.map_width), round(self.base_tile * self.map_height))
@@ -250,6 +285,10 @@ class Renderer:
         self.panel = Sidebar(panel_w, height, min(self.ui_scale, height / MIN_HEIGHT))
         if old_panel is not None:     # keep what the operator was in the middle of choosing
             self.panel.map_size = old_panel.map_size
+        if right_w:
+            from operator_panel import OperatorPanel
+            self.operator = OperatorPanel(right_w, height, width - right_w,
+                                          min(self.ui_scale, height / MIN_HEIGHT), keep=self.operator)
         self.debug_button_hb = self.panel.debug_rect     # button hit boxes, used by game.py
         self.pause_button_hb = self.panel.pause_rect
         self.reset_button_hb = self.panel.reset_rect
@@ -382,6 +421,14 @@ class Renderer:
         if self.views[name] and name in EXCLUSIVE_VIEWS:
             self.views[EXCLUSIVE_VIEWS[name]] = False
 
+    def set_style(self, style: str):
+        """Switch to a presentation style: its layers on, the others off."""
+        if style not in STYLE_VIEWS:
+            style = "terrain"
+        self.style = style
+        for name in VIEWS:
+            self.views[name] = name in STYLE_VIEWS[style]
+
     def toggle_coords(self):
         """Show or hide the coordinate labels along the map's edges."""
         self.show_coords = not self.show_coords
@@ -466,18 +513,22 @@ class Renderer:
             if weather == "FOG":
                 self.weather_layer.draw_air(self.screen, self, weather)
             self._draw_layers(sim.terrain)
+            self._draw_overlays(sim)
             self._draw_mission(sim, cone=weather != "NIGHT")
             if sim.mission:
                 self._draw_drone(sim)
             if weather == "RAIN":
                 self.weather_layer.draw_air(self.screen, self, weather)
         else:
+            self._draw_overlays(sim)
             self._draw_mission(sim)
             self.weather_layer.draw_ground(self.screen, self, sim, weather)   # under the drone
             if sim.mission:
                 self._draw_drone(sim)
             self.weather_layer.draw_air(self.screen, self, weather)           # rain and fog over it
 
+        self._draw_markers(sim, lkp)
+        self._draw_tool_preview()
         self._draw_select(selecting, select_end)
         if self.hovered is not None:
             pygame.draw.rect(self.screen, HOVER_COLOR, self.tile_rect(self.hovered), 1)
@@ -499,6 +550,8 @@ class Renderer:
                         setup_landscape=getattr(sim, "requested_landscape", None) if lkp else None,
                         setup_weather=getattr(sim, "weather", None) if lkp else None,
                         weather=None if lkp else getattr(sim, "weather", None))
+        if self.operator is not None and self.panel_info is not None:
+            self.operator.draw(self.screen, self.panel_info, self.mouse_pos)
 
     def _draw_mission(self, sim, cone: bool = True):
         """Searched area, targets, camera cone, route, path flown and objects."""
@@ -599,13 +652,12 @@ class Renderer:
         """Which color layer is on: "elevation", "probability" or None."""
         if self.views["elevation"]:
             return "elevation"
-        if self.views["probability"] and self.probability_map is not None:
-            return "probability"
-        return None
+        return None   # the probability map is live: drawn as its own overlay (_draw_belief)
 
     def _layers_over_weather(self, weather: str) -> bool:
         """True when weather is showing and a color or contour layer is on: those are drawn over the weather."""
-        return weather != "CLEAR" and (self._tint_choice() is not None or self.views["contours"])
+        return weather != "CLEAR" and (self._tint_choice() is not None or self.views["contours"]
+                                       or self.views["probability"])
 
     def _get_tint(self, terrain, tint) -> pygame.Surface:
         """The elevation or probability colors over the whole map, at full detail (see-through)."""
@@ -627,12 +679,18 @@ class Renderer:
         """
         tint = self._tint_choice() if with_layers else None
         contours = self.views["contours"] and with_layers
-        key = (satellite_key, tint, id(self.probability_map), contours)
+        tactical = self.style == "tactical"
+        key = (satellite_key, tint, id(self.probability_map), contours, tactical,
+               terrain.max_altitude if tactical else None)
         if key != self._composite_key:
+            base = self._satellite
+            if tactical:   # minimal look: flat ground and obstacles instead of the satellite picture
+                small = pygame.surfarray.make_surface(minimap.tactical_rgb(terrain).swapaxes(0, 1))
+                base = pygame.transform.scale(small, self._satellite.get_size()).convert()
             if tint is None and not contours:
-                composite = self._satellite
+                composite = base
             else:
-                composite = self._satellite.copy()
+                composite = base.copy()
                 if tint is not None:
                     composite.blit(self._get_tint(terrain, tint), (0, 0))
                 if contours:
@@ -688,6 +746,11 @@ class Renderer:
         it's ready (in about a fifth of the time); the full-detail picture is painted next and
         replaces it when that's done (see _finish_refining).
         """
+        if key in self._pictures:                     # painted before (e.g. another simulation's map)
+            self._cancel_painting()
+            self._pictures.move_to_end(key)
+            self._install_surfaces(*self._pictures[key], key)
+            return True
         if self._painter is None:
             self._install_picture(paint_map(terrain.terrain, terrain.elevation, terrain.moisture,
                                             self.detail_tile, terrain.texture_seed,
@@ -742,10 +805,20 @@ class Renderer:
     def _install_picture(self, result, key):
         """Use a painted (rgb, contour alpha) picture as the map, and redraw everything made from it."""
         rgb, alpha = result
-        self._satellite = pygame.surfarray.make_surface(rgb.swapaxes(0, 1)).convert()
-        self._contours = pygame.Surface(self._satellite.get_size(), pygame.SRCALPHA)
-        self._contours.fill(satellite.CONTOUR_COLOR)
-        pygame.surfarray.pixels_alpha(self._contours)[:] = alpha.swapaxes(0, 1)
+        picture = pygame.surfarray.make_surface(rgb.swapaxes(0, 1)).convert()
+        contours = pygame.Surface(picture.get_size(), pygame.SRCALPHA)
+        contours.fill(satellite.CONTOUR_COLOR)
+        pygame.surfarray.pixels_alpha(contours)[:] = alpha.swapaxes(0, 1)
+        if self._refining is None and self._pending is None:     # the full-detail picture: keep it
+            self._pictures[key] = (picture, contours)
+            self._pictures.move_to_end(key)
+            while len(self._pictures) > PICTURE_CACHE:
+                self._pictures.popitem(last=False)
+        self._install_surfaces(picture, contours, key)
+
+    def _install_surfaces(self, picture, contours, key):
+        self._satellite = picture
+        self._contours = contours
         self._satellite_key = key
         self._composite_key = None
         self._static_key = None
@@ -1006,14 +1079,112 @@ class Renderer:
         """The box the operator is dragging: see-through fill and a solid edge around it."""
         if selecting is None:
             return
+        color = self.select_color or SELECT_COLOR
         (sx, sy), (ex, ey) = selecting, select_end
         sx, ex = sorted((sx, ex))
         sy, ey = sorted((sy, ey))
-        self._fill_tiles([(x, y) for x in range(sx, ex + 1) for y in range(sy, ey + 1)],
-                         SELECT_COLOR, outline=False)
         box = self.tile_rect((sx, sy)).union(self.tile_rect((ex, ey)))
+        fill = pygame.Surface(box.size, pygame.SRCALPHA)
+        fill.fill((*color[:3], FILL_ALPHA))
+        self.screen.blit(fill, box)
         pygame.draw.rect(self.screen, WHITE, box.inflate(2 * self.line_w, 2 * self.line_w), self.line_w)
-        pygame.draw.rect(self.screen, SELECT_COLOR, box, 2 * self.line_w)
+        pygame.draw.rect(self.screen, color, box, 2 * self.line_w)
+
+    # --- Live overlays: probability, obstacles, exclusions, markers ---
+
+    def _tile_layer(self, key, make, smooth: bool):
+        """A one-pixel-per-tile RGBA picture (cached by key), stretched over the map."""
+        cached = self._overlay_cache.get(make.__name__)
+        if cached is None or cached[0] != key:
+            rgba = make()
+            small = pygame.Surface((rgba.shape[1], rgba.shape[0]), pygame.SRCALPHA)
+            pygame.surfarray.pixels3d(small)[:] = rgba[..., :3].swapaxes(0, 1)
+            pygame.surfarray.pixels_alpha(small)[:] = rgba[..., 3].swapaxes(0, 1)
+            cached = self._overlay_cache[make.__name__] = (key, small)
+        self._blit_map_layer(self.screen, cached[1], 1, smooth=smooth and not self.camera_moving)
+
+    def _draw_overlays(self, sim):
+        """The live probability heatmap, tiles above the ceiling, and excluded areas."""
+        terrain, belief = sim.terrain, getattr(sim, "belief", None)
+        if self.views["probability"] and belief is not None:
+            def heat():
+                p = belief.p
+                top = p.max() or 1.0
+                rgba = np.zeros(p.shape + (4,), dtype=np.uint8)
+                rgba[..., :3] = minimap.gradient(np.sqrt(p / top))
+                rgba[..., 3] = np.where(p > 0, TINT_ALPHA, 0)
+                return rgba
+            self._tile_layer((id(belief), belief.version), heat, smooth=True)
+        elif self.views["probability"] and self.probability_map is not None:
+            def prior():
+                p = np.array(self.probability_map, dtype=float)
+                top = p.max() or 1.0
+                rgba = np.zeros(p.shape + (4,), dtype=np.uint8)
+                rgba[..., :3] = minimap.gradient(np.sqrt(p / top))
+                rgba[..., 3] = np.where(p > 0, TINT_ALPHA, 0)
+                return rgba
+            self._tile_layer((id(self.probability_map),), prior, smooth=True)
+        # Obstacles: in the obstacle and tactical styles every blocked tile; otherwise only the
+        # ones a lowered ceiling added (peaks already look like peaks).
+        if hasattr(terrain, "blocked_mask"):
+            def blocked():
+                mask = terrain.blocked_mask()
+                if self.style not in ("obstacles", "tactical"):
+                    from target_identifier import BLOCKING_TILES
+                    codes = np.array(terrain.terrain).reshape(terrain.height, terrain.width)
+                    mask = mask & ~np.isin(codes, list(BLOCKING_TILES))
+                rgba = np.zeros(mask.shape + (4,), dtype=np.uint8)
+                rgba[..., :3] = BLOCKED_COLOR
+                rgba[..., 3] = np.where(mask, 150 if self.style == "obstacles" else 110, 0)
+                return rgba
+            self._tile_layer((id(terrain), terrain.version, terrain.max_altitude, self.style), blocked, smooth=False)
+        if belief is not None and belief.excluded.any():
+            def excluded():
+                rgba = np.zeros(belief.excluded.shape + (4,), dtype=np.uint8)
+                rgba[..., :3] = EXCLUDED_COLOR
+                rgba[..., 3] = np.where(belief.excluded, 150, 0)
+                return rgba
+            self._tile_layer((id(belief), belief.version, "x"), excluded, smooth=False)
+            self._hatch(belief.excluded)
+
+    def _hatch(self, mask):
+        """Diagonal hatching over masked tiles in view (excluded areas read as crossed out)."""
+        if self.tile_w < 6:
+            return
+        view = self.view_rect
+        x0 = max(0, int((view.left - self.map_x_offset) // self.tile_w))
+        x1 = min(self.map_width, int((view.right - self.map_x_offset) // self.tile_w) + 1)
+        y0 = max(0, int((view.top - self.map_y_offset) // self.tile_h))
+        y1 = min(self.map_height, int((view.bottom - self.map_y_offset) // self.tile_h) + 1)
+        ys, xs = np.nonzero(mask[y0:y1, x0:x1])
+        for x, y in zip(xs + x0, ys + y0):
+            r = self.tile_rect((x, y))
+            pygame.draw.line(self.screen, (255, 235, 235), r.bottomleft, r.topright, self.line_w)
+
+    def _draw_markers(self, sim, setup: bool):
+        """The launch point (H) and the last known position (ring)."""
+        config = getattr(sim, "config", None)
+        launch = config.launch if (setup and config is not None) else (sim.start if sim.mission else None)
+        r = max(4, self.tile_w * 0.42)
+        if launch is not None:
+            c = self.tile_center(launch)
+            aa_circle(self.screen, WHITE, c, r + self.line_w)
+            aa_circle(self.screen, LAUNCH_COLOR, c, r)
+            font = self._coord_font(max(8, round(r * 1.3)))
+            h = font.render("H", True, WHITE)
+            self.screen.blit(h, h.get_rect(center=(round(c[0]), round(c[1]))))
+        if sim.mission is not None and sim.lkp is not None and sim.lkp != launch:
+            c = self.tile_center(sim.lkp)
+            pygame.draw.circle(self.screen, WHITE, c, r + 2 * self.line_w, 2 * self.line_w)
+            pygame.draw.circle(self.screen, LKP_COLOR, c, r, 2 * self.line_w)
+
+    def _draw_tool_preview(self):
+        """Outline of the tiles the current map tool would change, in the tool's color."""
+        if not self.tool_preview:
+            return
+        tiles, color = self.tool_preview
+        for tile in tiles:
+            pygame.draw.rect(self.screen, color, self.tile_rect(tile), max(1, self.line_w))
 
     def _draw_smooth_fov(self, sim, terrain):
         """
@@ -1140,36 +1311,113 @@ class Renderer:
             self.screen.blit(image, (cx - image.get_width() / 2,
                                      cy + self.tile_h * 0.4 - image.get_height()))
 
+    @staticmethod
+    def drone_scale(altitude: float, height_above_ground: float) -> float:
+        """
+        How big to draw the drone: bigger the higher it is (like something closer to a viewer
+        looking down from above), and smaller still as it comes down near the ground.
+        """
+        high = min(max(altitude / DRONE_SCALE_ALTITUDE, 0.0), 1.0)
+        size = DRONE_SCALE_LOW + (DRONE_SCALE_HIGH - DRONE_SCALE_LOW) * high
+        near = min(max(height_above_ground / config.CRUISE_HEIGHT, 0.0), 1.0)
+        return size * (DRONE_SCALE_NEAR_GROUND + (1 - DRONE_SCALE_NEAR_GROUND) * near)
+
     def _draw_drone(self, sim):
         """
-        Draw the drone turned to face its heading, with a heading marker. Its shadow
-        falls farther away the higher the drone is above the ground.
+        Draw the drone turned to face its heading, with a heading marker. It's drawn bigger the
+        higher it flies, and its shadow falls farther away the higher it is above the ground.
+        Under the trees, the crowns are drawn over it (leafy, partly see-through), it has no
+        shadow, and a faint ring shows where it is.
         """
+        drone = sim.drone
         center = self.tile_center(sim.drone_draw_pos())
-        image, shadow = self._rotated_drone(sim.drone.angle)
-        height = sim.drone.height_above_ground / config.CRUISE_HEIGHT
-        reach = max(0.5, min(height, 3.0)) * self.tile_w / satellite.REFERENCE_TILE_PX
-        self.screen.blit(shadow, (center[0] - shadow.get_width() / 2 + SHADOW_OFFSET[0] * reach,
-                                  center[1] - shadow.get_height() / 2 + SHADOW_OFFSET[1] * reach))
-        self.screen.blit(image, (center[0] - image.get_width() / 2, center[1] - image.get_height() / 2))
-        self._draw_heading_marker(center, sim.drone.angle)
+        scale = self.drone_scale(drone.altitude, drone.height_above_ground)
+        image, shadow = self._rotated_drone(drone.angle, scale)
+        cover = sim.canopy_cover() if hasattr(sim, "canopy_cover") else 0.0
+        box = image.get_rect(center=(round(center[0]), round(center[1])))
+        foliage = self._grab_foliage(box) if cover > 0.02 else None
 
-    def _rotated_drone(self, angle: float) -> tuple:
+        if cover < 0.98:
+            height = drone.height_above_ground / config.CRUISE_HEIGHT
+            reach = max(0.15, min(height, 3.0)) * self.tile_w / satellite.REFERENCE_TILE_PX
+            shadow.set_alpha(round(255 * (1 - cover)))
+            self.screen.blit(shadow, (center[0] - shadow.get_width() / 2 + SHADOW_OFFSET[0] * reach,
+                                      center[1] - shadow.get_height() / 2 + SHADOW_OFFSET[1] * reach))
+        if cover > 0.02:
+            image = self._shaded_drone(image, cover)
+        self.screen.blit(image, box)
+        marker = self.drone_radius * scale
+        if foliage is not None:
+            self._draw_foliage(foliage, box, cover)
+            marker = self._draw_locator(center, marker, cover)
+        self._draw_heading_marker(center, drone.angle, marker)
+
+    def _rotated_drone(self, angle: float, scale: float = 1.0) -> tuple:
         """
-        The drone image turned to face angle (degrees, counterclockwise from east),
+        The drone image turned to face angle (degrees, counterclockwise from east) at scale,
         and a dark see-through copy of it for its shadow. Rotations are rounded to
-        ROTATION_STEP and cached, so each angle is only rotated once.
+        ROTATION_STEP and sizes to DRONE_SIZE_STEP, and cached, so each is only made once.
         """
-        key = int(round(angle / ROTATION_STEP)) * ROTATION_STEP % 360
+        key = (int(round(angle / ROTATION_STEP)) * ROTATION_STEP % 360, round(scale / DRONE_SIZE_STEP))
         if key not in self.rotated_drones:
-            image = pygame.transform.rotate(self.drone, key - DRONE_IMAGE_FACING)
+            if len(self.rotated_drones) > 600:
+                self.rotated_drones.clear()
+            image = pygame.transform.rotozoom(self.drone, key[0] - DRONE_IMAGE_FACING, key[1] * DRONE_SIZE_STEP)
             shadow = image.copy()
             shadow.fill((0, 0, 0), special_flags=pygame.BLEND_RGB_MULT)
             shadow.fill((255, 255, 255, SHADOW_ALPHA), special_flags=pygame.BLEND_RGBA_MULT)
             self.rotated_drones[key] = (image, shadow)
         return self.rotated_drones[key]
 
-    def _draw_heading_marker(self, center: tuple, angle: float):
+    @staticmethod
+    def _shaded_drone(image: pygame.Surface, cover: float) -> pygame.Surface:
+        """The drone in the green shade under the trees."""
+        shaded = image.copy()
+        k = 1 - 0.45 * cover
+        shaded.fill((round(255 * k * 0.8), round(255 * k), round(255 * k * 0.85)), special_flags=pygame.BLEND_RGB_MULT)
+        return shaded
+
+    def _grab_foliage(self, box: pygame.Rect):
+        """The map (with its tree crowns) where the drone is about to be drawn, to lay back over it."""
+        area = box.clip(self.screen.get_rect()).clip(self.view_rect)
+        if area.width < 2 or area.height < 2:
+            return None
+        return area, self.screen.subsurface(area).copy().convert_alpha()
+
+    def _leaf_noise(self) -> np.ndarray:
+        """A tiling pattern of leafy clumps and gaps, 0-1, indexed [x, y]."""
+        if getattr(self, "_leaves", None) is None:
+            rng = np.random.default_rng(7)
+            n = rng.random((LEAF_NOISE_SIZE, LEAF_NOISE_SIZE))
+            for radius in (3, 2, 1):                     # blur (wrapping, so it tiles) into soft clumps
+                n = sum(np.roll(np.roll(n, dx, 0), dy, 1)
+                        for dx in range(-radius, radius + 1) for dy in range(-radius, radius + 1))
+                n = (n - n.min()) / (n.max() - n.min())
+            self._leaves = np.clip((n - 0.3) * 2.0, 0.0, 1.0)
+        return self._leaves
+
+    def _draw_foliage(self, foliage, box: pygame.Rect, cover: float):
+        """Lay the crowns back over the drone: thick where the leaves are, thin in the gaps."""
+        area, patch = foliage
+        leaves = self._leaf_noise()
+        k = LEAF_NOISE_PER_TILE / max(self.tile_w, 1e-6)
+        xs = ((np.arange(area.left, area.right) - self.map_rect.left) * k).astype(int) % LEAF_NOISE_SIZE
+        ys = ((np.arange(area.top, area.bottom) - self.map_rect.top) * k).astype(int) % LEAF_NOISE_SIZE
+        low, high = LEAF_ALPHA
+        alpha = pygame.surfarray.pixels_alpha(patch)
+        alpha[...] = (cover * (low + (high - low) * leaves[np.ix_(xs, ys)])).astype(np.uint8)
+        del alpha                                        # unlock the surface before drawing it
+        self.screen.blit(patch, area)
+
+    def _draw_locator(self, center: tuple, radius: float, cover: float) -> float:
+        """A faint ring around the hidden drone, so the operator can still find it under the trees. Returns its radius."""
+        r = round(radius + max(3, self.tile_w * 0.2))
+        ring = pygame.Surface((2 * r + 4, 2 * r + 4), pygame.SRCALPHA)
+        pygame.draw.circle(ring, (255, 255, 255, round(150 * cover)), (r + 2, r + 2), r, max(1, self.line_w))
+        self.screen.blit(ring, (center[0] - r - 2, center[1] - r - 2))
+        return r
+
+    def _draw_heading_marker(self, center: tuple, angle: float, radius: float = None):
         """
         Small triangle just outside the drone, pointing the way it faces.
         The drone image looks almost the same from every side, so the marker
@@ -1177,7 +1425,7 @@ class Renderer:
         """
         a = math.radians(angle)
         dx, dy = math.cos(a), -math.sin(a)          # screen y grows downward
-        r = self.drone_radius + 2
+        r = (self.drone_radius if radius is None else radius) + 2
         size = max(3.0, self.tile_w * 0.25)
         tip = (center[0] + dx * (r + size), center[1] + dy * (r + size))
         base = (center[0] + dx * r, center[1] + dy * r)

@@ -6,6 +6,8 @@ The map is stored as rows, indexed terrain[y][x], so it can be passed
 straight to Mission and the target identification functions.
 """
 
+import copy
+import heapq
 import random
 import math
 from collections import deque
@@ -16,7 +18,8 @@ import config
 import terrain_gen
 from grid import Grid, DIRECTIONS
 from target_identifier import (EMPTY, TREE, MOUNTAIN, BLOCKING_TILES, WATER, SAND, MOUNTAIN_TOP,
-                               FIELD, TRAIL)
+                               FIELD, TRAIL, BRUSH, CONIFER, VEGETATION, VEGETATION_TILES, FOREST_TILES,
+                               terrain_name)
 
 # Relative odds of each terrain type when generating a random map.
 TERRAIN_WEIGHTS = {EMPTY: 2, TREE: 1}
@@ -36,6 +39,12 @@ TREE_LINE = 230               # no forest above this
 ROCK_LINE = 250               # bare rock above this (the drone can still fly over it)
 # Land cover chosen on the setup screen: roughly this share of open ground is forest.
 LAND_COVER = {"FOREST": 0.55, "MIXED": 0.34, "PLAINS": 0.12}
+# Vegetation: conifers take over from leafy (deciduous) trees on higher and drier ground, and
+# brush grows along forest edges and in the subalpine band below the bare rock.
+CONIFER_LINE = 110            # metres: forest above this is mostly conifers
+CONIFER_DRYNESS = 0.42        # forest drier than this (moisture 0-1) is conifers at any height
+BRUSH_EDGE_SHARE = 0.55       # roughly this share of open grass next to a forest is brush
+SUBALPINE_BRUSH = 40          # metres below the tree line where scrub starts on open ground
 
 
 class TerrainMap:
@@ -60,7 +69,17 @@ class TerrainMap:
         self.trails = []      # hiking trails, each a list of (x, y) tiles (only changes how they look)
         self.version = 0      # goes up whenever the terrain changes, so drawings know to redo it
         self._clearance = None        # (cache key, heights): see clearance_altitude
+        # Flight limits of the drone flying over this map (set per simulation, see
+        # Simulation.set_max_altitude): a tile is an obstacle when the ground plus whatever grows
+        # on it, plus the safety clearance, is higher than the drone may fly.
+        self.max_altitude = config.DRONE_MAX_ALTITUDE
+        self.min_clearance = config.MIN_CLEARANCE
+        self.cruise_height = config.CRUISE_HEIGHT
         self.randomize()
+
+    def copy(self) -> "TerrainMap":
+        """An independent copy (same map, nothing shared), e.g. for a cloned simulation."""
+        return copy.deepcopy(self)
 
         
 
@@ -144,10 +163,22 @@ class TerrainMap:
             for dx in (-1, 0, 1):
                 near_lake |= np.roll(np.roll(lake, dy, axis=0), dx, axis=1)
         forest = land["forest"] & (metres <= TREE_LINE)
+        moisture = land["moisture"]
+        vrng = np.random.default_rng(self.rng.randrange(2**32))
+        patchy = self._patch_noise(vrng, height.shape, 4.0)      # -1..1, a few tiles across
+        conifer = forest & ((metres >= CONIFER_LINE + 25 * patchy)
+                            | (moisture + 0.15 * patchy < CONIFER_DRYNESS))
         codes = np.full(height.shape, EMPTY)
         codes[forest] = TREE
+        codes[conifer] = CONIFER
         codes[land["field"]] = FIELD
         codes[near_lake & (height < SAND_LEVEL) & ~lake] = SAND
+        padded_forest = np.pad(forest, 1)
+        by_forest = sum(padded_forest[1 + dy:1 + dy + self.height, 1 + dx:1 + dx + self.width]
+                        for dy in (-1, 0, 1) for dx in (-1, 0, 1)) > 0
+        scrub = (by_forest & (patchy > 1 - 2 * BRUSH_EDGE_SHARE)) | (
+            (metres > TREE_LINE - SUBALPINE_BRUSH) & (metres <= ROCK_LINE) & (patchy > -0.3))
+        codes[(codes == EMPTY) & scrub & ~lake & ~land["river"]] = BRUSH
         codes[land["trail"]] = TRAIL
         rock = metres > ROCK_LINE
         padded = np.pad(rock, 1)
@@ -158,11 +189,37 @@ class TerrainMap:
         codes[lake | river] = WATER
         self.terrain = codes.tolist()
         self.moisture = land["moisture"].tolist()
-        # Trees thin out and shrink toward the tree line.
+        # Each kind of vegetation gets a height inside its own range (VEGETATION); trees thin
+        # out and shrink toward the tree line.
         shrink = np.clip(1 - metres / TREE_LINE, 0.3, 1)
-        tall = TREE_HEIGHT[0] + land["stature"] * shrink * (TREE_HEIGHT[1] - TREE_HEIGHT[0])
-        self.tree_height = np.where(codes == TREE, np.rint(tall), 0).astype(int).tolist()
+        heights = np.zeros(height.shape)
+        for code in VEGETATION_TILES:
+            low_h, high_h = VEGETATION[code]["height"]
+            if code == BRUSH:
+                share = (patchy + 1) / 2
+            else:
+                share = land["stature"] * shrink
+            heights = np.where(codes == code, low_h + np.clip(share, 0, 1) * (high_h - low_h), heights)
+        self.tree_height = np.rint(heights).astype(int).tolist()
         self.trails = [path for path in land["trails"]]
+
+    @staticmethod
+    def _patch_noise(rng, shape: tuple, cell: float) -> np.ndarray:
+        """Smooth random patches in [-1, 1], about cell tiles across."""
+        rows, cols = shape
+        coarse = rng.uniform(-1, 1, (int(rows / cell) + 2, int(cols / cell) + 2))
+        ys = np.arange(rows) / cell
+        xs = np.arange(cols) / cell
+        y0, x0 = ys.astype(int), xs.astype(int)
+        fy, fx = (ys - y0)[:, None], (xs - x0)[None, :]
+        fy, fx = fy * fy * (3 - 2 * fy), fx * fx * (3 - 2 * fx)
+        a = coarse[y0][:, x0]
+        b = coarse[y0][:, x0 + 1]
+        c = coarse[y0 + 1][:, x0]
+        d = coarse[y0 + 1][:, x0 + 1]
+        out = (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
+        spread = np.abs(out).max() or 1.0
+        return out / spread
 
     def _height_at(self, metres: float) -> float:
         """Ground height (0-1 share of the elevation range) that is this many metres above lake level."""
@@ -235,11 +292,144 @@ class TerrainMap:
         return top * (1 - fy) + bottom * fy
 
     def _obstacle_metres(self, x: int, y: int) -> float:
-        """Top of whatever stands on tile (x, y): the ground plus its trees, in metres."""
-        trees = 0
-        if self.tree_height and self.terrain[y][x] == TREE:   # codes may have been changed since
-            trees = self.tree_height[y][x]
-        return self._tile_metres(x, y) + trees
+        """Top of whatever stands on tile (x, y): the ground plus its trees or brush, in metres."""
+        return self._tile_metres(x, y) + self.vegetation_height(x, y)
+
+    def vegetation_height(self, x: int, y: int) -> float:
+        """Metres the trees or brush on tile (x, y) stand above the ground (0 for none)."""
+        if self.tree_height and self.terrain[y][x] in VEGETATION_TILES:   # codes may have been changed since
+            return self.tree_height[y][x]
+        return 0
+
+    def describe(self, pos: tuple) -> str:
+        """Short description of a tile for the operator, e.g. "Dense conifers, 38 m tall"."""
+        x, y = pos
+        name = terrain_name(self.terrain[y][x])
+        veg = self.vegetation_height(x, y)
+        text = f"{name}, {veg:.0f} m tall" if veg >= 2 else name
+        return f"{text} · ground {self._tile_metres(x, y):.0f} m"
+
+    # --- Obstacles: where the drone may fly ---
+
+    def obstacle_tops(self) -> np.ndarray:
+        """Top of the ground plus vegetation on every tile, in metres, as [y, x]."""
+        rows = [[self._obstacle_metres(x, y) for x in range(self.width)] for y in range(self.height)]
+        return np.array(rows, dtype=float).reshape(self.height, self.width)
+
+    # Which tiles are obstacles. The map generator marks peaks (BLOCKING_TILES) for the standard
+    # ceiling, config.DRONE_MAX_ALTITUDE, and maps built by hand mark them the same way, so at
+    # that ceiling the tile codes decide. A drone given a lower ceiling also treats every tile
+    # whose ground plus vegetation (plus min_clearance) is above it as an obstacle (tall
+    # conifers on high ground, hilltops); one given a higher ceiling may cross peaks it clears.
+
+    # --- Under the canopy: where the drone can fly between the trunks ---
+
+    def crown_base(self, x: int, y: int) -> float:
+        """Metres above the ground where the trees' lowest branches are on tile (x, y) (0: no trees)."""
+        if self.terrain[y][x] not in FOREST_TILES:
+            return 0.0
+        return self.vegetation_height(x, y) * config.CROWN_BASE_SHARE
+
+    def can_fly_under(self, pos: tuple) -> bool:
+        """True if tile pos has trees tall enough to fly under (room below the branches)."""
+        x, y = pos
+        if not self.in_bounds(pos) or self.terrain[y][x] not in FOREST_TILES:
+            return False
+        return self.crown_base(x, y) - config.CROWN_MARGIN >= config.UNDER_CANOPY_HEIGHT
+
+    def is_clearing(self, pos: tuple) -> bool:
+        """True if the drone could drop down to (or climb up from) the ground here: no trees, not blocked."""
+        x, y = pos
+        return self.in_bounds(pos) and self.terrain[y][x] not in FOREST_TILES and not self.is_blocked(pos)
+
+    def low_blocked_mask(self) -> np.ndarray:
+        """
+        True where the drone can't go while flying low: every obstacle, and woods too short to fly
+        under (it would have to go through the crowns). Tall woods and open ground are fine.
+        """
+        blocked = self.blocked_mask().copy()
+        codes = np.array(self.terrain).reshape(self.height, self.width)
+        forest = np.isin(codes, list(FOREST_TILES))
+        heights = np.array(self.tree_height, dtype=float).reshape(self.height, self.width) \
+            if self.tree_height else np.zeros(codes.shape)
+        roomy = heights * config.CROWN_BASE_SHARE - config.CROWN_MARGIN >= config.UNDER_CANOPY_HEIGHT
+        blocked |= forest & ~roomy
+        return blocked
+
+    def low_flight(self, pos: tuple) -> tuple:
+        """
+        (lowest, highest, preferred) heights in metres above lake level for flying low at pos
+        (which may be between tiles): above the ground or brush by LOW_CLEARANCE, below the
+        branches by CROWN_MARGIN, ideally UNDER_CANOPY_HEIGHT above the ground. Each is blended
+        from the same nearby tiles, so lowest <= highest wherever each tile allows it.
+        """
+        def floor(x, y):
+            if self.can_fly_under((x, y)):
+                return self._tile_metres(x, y) + config.LOW_CLEARANCE
+            return self._obstacle_metres(x, y) + config.LOW_CLEARANCE
+
+        def cap(x, y):
+            if self.can_fly_under((x, y)):
+                return self._tile_metres(x, y) + self.crown_base(x, y) - config.CROWN_MARGIN
+            return self._obstacle_metres(x, y) + config.LOW_CLEARANCE + 30.0   # open: no branches above
+
+        lowest, highest = self._blend(floor, pos), self._blend(cap, pos)
+        preferred = self._blend(self._tile_metres, pos) + config.UNDER_CANOPY_HEIGHT
+        return lowest, max(lowest, highest), min(max(preferred, lowest), max(lowest, highest))
+
+    def canopy_over(self, pos: tuple, altitude: float) -> float:
+        """How much tree canopy is above a drone at altitude over pos: 0 (open sky) to 1 (under thick crowns)."""
+        def cover(x, y):
+            if self.terrain[y][x] not in FOREST_TILES:
+                return 0.0
+            top = self._obstacle_metres(x, y)
+            return min(1.0, max(0.0, (top - altitude) / 6.0))
+        return self._blend(cover, pos)
+
+    def blocked_mask(self) -> np.ndarray:
+        """True on every tile the drone may never enter, as [y, x] (see is_blocked)."""
+        codes = np.array(self.terrain).reshape(self.height, self.width)
+        peaks = np.isin(codes, list(BLOCKING_TILES))
+        if self.max_altitude == config.DRONE_MAX_ALTITUDE:
+            return peaks
+        tops = self.obstacle_tops()
+        too_high = tops + self.min_clearance > self.max_altitude
+        if self.max_altitude > config.DRONE_MAX_ALTITUDE:
+            return peaks & too_high
+        return peaks | too_high
+
+    def is_blocked(self, pos: tuple) -> bool:
+        """True if the drone may never enter tile pos (off the map counts as blocked)."""
+        if not self.in_bounds(pos):
+            return True
+        x, y = pos
+        peak = self.terrain[y][x] in BLOCKING_TILES
+        if self.max_altitude == config.DRONE_MAX_ALTITUDE:
+            return peak
+        too_high = self._obstacle_metres(x, y) + self.min_clearance > self.max_altitude
+        if self.max_altitude > config.DRONE_MAX_ALTITUDE:
+            return peak and too_high
+        return peak or too_high
+
+    def blocked_by(self, pos: tuple) -> str:
+        """Why the drone can't enter pos, for the operator, e.g. "Dense conifers (310 m)"; "" if it can."""
+        if not self.is_blocked(pos):
+            return ""
+        x, y = pos
+        if self.terrain[y][x] in BLOCKING_TILES or not self.vegetation_height(x, y):
+            return f"terrain at {self._tile_metres(x, y):.0f} m"
+        return f"{terrain_name(self.terrain[y][x]).lower()} reaching {self._obstacle_metres(x, y):.0f} m"
+
+    def safe_step(self, a: tuple, b: tuple) -> bool:
+        """
+        True if the drone may fly from tile a to the neighbouring tile b: b is not blocked, and a
+        diagonal step doesn't clip the corner of a blocked tile beside it.
+        """
+        if self.is_blocked(b) or max(abs(a[0] - b[0]), abs(a[1] - b[1])) > 1:
+            return False
+        if a[0] != b[0] and a[1] != b[1]:
+            return not self.is_blocked((b[0], a[1])) and not self.is_blocked((a[0], b[1]))
+        return True
 
     def ground_altitude(self, pos: tuple) -> float:
         """Height of the ground (or lake surface) in metres above lake level at pos."""
@@ -250,10 +440,10 @@ class TerrainMap:
         Top of the ground or treetops at pos, in metres. Peaks the drone can't clear count as
         just under its ceiling: it only ever passes beside them, never over them.
         """
-        ceiling = config.DRONE_MAX_ALTITUDE - config.MIN_CLEARANCE
+        ceiling = self.max_altitude - self.min_clearance
 
         def top(x, y):
-            if self.terrain[y][x] in BLOCKING_TILES:
+            if self.is_blocked((x, y)):
                 return min(self._obstacle_metres(x, y), ceiling)
             return self._obstacle_metres(x, y)
         return self._blend(top, pos)
@@ -264,8 +454,17 @@ class TerrainMap:
         nearby, but never above DRONE_MAX_ALTITUDE, and never closer than MIN_CLEARANCE
         to what is right below it.
         """
-        cruise = min(self.clearance_altitude(pos) + config.CRUISE_HEIGHT, config.DRONE_MAX_ALTITUDE)
-        return max(cruise, self.obstacle_altitude(pos) + config.MIN_CLEARANCE)
+        cruise = min(self.clearance_altitude(pos) + self.cruise_height, self.max_altitude)
+        return max(cruise, self.obstacle_altitude(pos) + self.min_clearance)
+
+    def safe_altitude(self, *tiles) -> float:
+        """
+        Lowest height the drone may be at while over any of these tiles: the highest ground or
+        treetops among them plus min_clearance. Used as a hard floor (no blending between tiles).
+        """
+        tops = [self._obstacle_metres(int(round(x)), int(round(y))) for x, y in tiles
+                if self.in_bounds((int(round(x)), int(round(y))))]
+        return (max(tops) if tops else 0.0) + self.min_clearance
 
     def clearance_altitude(self, pos: tuple) -> float:
         """
@@ -293,12 +492,14 @@ class TerrainMap:
         cleared becomes a pass: its ground is lowered to a height the drone can clear.
         """
         x, y = pos
-        if self.terrain[y][x] in BLOCKING_TILES:
+        if self.is_blocked(pos):
             low, high = ELEVATION_RANGE
             lake_level = low + WATER_LEVEL * (high - low)
-            top = config.DRONE_MAX_ALTITUDE - config.MIN_CLEARANCE - config.CRUISE_HEIGHT
+            top = max(0.0, self.max_altitude - self.min_clearance - self.cruise_height)
             pass_elevation = int(lake_level + top / config.METRES_PER_ELEVATION)
             self.elevation[y][x] = min(self.elevation[y][x], pass_elevation)
+            if self._clearance is not None:
+                self._clearance = None
         if self.terrain[y][x] != EMPTY:
             self.terrain[y][x] = EMPTY
             if self.tree_height:
@@ -312,15 +513,23 @@ class TerrainMap:
             if self.in_bounds((nx, ny)):
                 yield (nx, ny)
 
-    def reachable_from(self, pos: tuple) -> set:
-        """Tiles the drone can fly to from pos without crossing a blocking tile."""
+    def reachable_from(self, pos: tuple, blocked=None) -> set:
+        """
+        Tiles the drone can fly to from pos without entering a blocked tile or clipping the
+        corner of one. blocked: optional blocked_mask() already worked out.
+        """
+        blocked = self.blocked_mask() if blocked is None else blocked
         seen = {pos}
         stack = [pos]
         while stack:
-            for n in self._open_neighbors(stack.pop()):
-                if n not in seen and self.terrain[n[1]][n[0]] not in BLOCKING_TILES:
-                    seen.add(n)
-                    stack.append(n)
+            cur = stack.pop()
+            for n in self._open_neighbors(cur):
+                if n in seen or blocked[n[1]][n[0]]:
+                    continue
+                if n[0] != cur[0] and n[1] != cur[1] and (blocked[cur[1]][n[0]] or blocked[n[1]][cur[0]]):
+                    continue
+                seen.add(n)
+                stack.append(n)
         return seen
 
     def open_start(self, pos: tuple, min_share: float = MIN_START_AREA_SHARE):
@@ -329,45 +538,58 @@ class TerrainMap:
         all open tiles), cut a pass through the fewest blocking tiles to the
         largest open area, so the drone always has room to search.
         """
-        if self.terrain[pos[1]][pos[0]] in BLOCKING_TILES:   # trees, water and slopes are fine to fly from
+        if self.is_blocked(pos):   # trees, water and slopes are fine to fly from if low enough
             self.clear(pos)
+        blocked = self.blocked_mask()
         open_tiles = {(x, y) for y in range(self.height) for x in range(self.width)
-                      if self.terrain[y][x] not in BLOCKING_TILES}
-        if len(self.reachable_from(pos)) >= min_share * len(open_tiles):
+                      if not blocked[y][x]}
+        if len(self.reachable_from(pos, blocked)) >= min_share * len(open_tiles):
             return
 
         # Largest open area.
         largest, unvisited = set(), set(open_tiles)
         while unvisited:
-            area = self.reachable_from(unvisited.pop())
+            area = self.reachable_from(unvisited.pop(), blocked)
             unvisited -= area
             if len(area) > len(largest):
                 largest = area
 
-        # 0-1 BFS: entering a blocking tile costs 1, open tiles cost 0.
+        # Cheapest pass (Dijkstra): entering a blocked tile costs 1, open tiles cost 0, and a
+        # diagonal step also costs 1 for each blocked corner beside it (those get cleared too).
         cost = {pos: 0}
         came_from = {}
-        queue = deque([pos])
+        queue = [(0, pos)]
+        cur = pos
         while queue:
-            cur = queue.popleft()
+            c, cur = heapq.heappop(queue)
+            if c > cost[cur]:
+                continue
             if cur in largest:
                 break
             for n in self._open_neighbors(cur):
-                step = 1 if self.terrain[n[1]][n[0]] in BLOCKING_TILES else 0
-                if cost[cur] + step < cost.get(n, float("inf")):
-                    cost[n] = cost[cur] + step
+                step = 1 if blocked[n[1]][n[0]] else 0
+                if n[0] != cur[0] and n[1] != cur[1]:
+                    step += int(blocked[cur[1]][n[0]]) + int(blocked[n[1]][cur[0]])
+                if c + step < cost.get(n, float("inf")):
+                    cost[n] = c + step
                     came_from[n] = cur
-                    (queue.appendleft if step == 0 else queue.append)(n)
+                    heapq.heappush(queue, (c + step, n))
 
+        path = []
         while cur != pos:
-            self.clear(cur)
+            path.append(cur)
             cur = came_from[cur]
+        path.append(pos)
+        for a, b in zip(path, path[1:]):          # clear the pass, and any corner a diagonal would clip
+            if self.is_blocked(a):
+                self.clear(a)
+            if a[0] != b[0] and a[1] != b[1]:
+                for corner in ((a[0], b[1]), (b[0], a[1])):
+                    if self.is_blocked(corner):
+                        self.clear(corner)
 
     def to_nav_grid(self) -> Grid:
         """Convert the terrain into the 0/1 occupancy grid navigation expects."""
         grid = Grid(self.width, self.height, obstacle_ratio=0.0)
-        for y in range(self.height):
-            for x in range(self.width):
-                if self.terrain[y][x] in BLOCKING_TILES:
-                    grid.grid[y][x] = 1
+        grid.grid = self.blocked_mask().astype(int)
         return grid

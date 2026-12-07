@@ -35,6 +35,14 @@ ALTITUDE_SMOOTHING = 0.4    # seconds the drone takes to settle at a new height
 MIN_CLEARANCE = 20          # metres; safety floor, the drone never gets closer to the ground or treetops
 DRONE_MAX_ALTITUDE = 400    # metres; the drone can't fly higher, so it goes around taller mountains
 
+# --- Flying under the canopy (see Simulation: searching between the trunks) ---
+UNDER_CANOPY_HEIGHT = 3.0   # metres above the ground the drone flies at under the trees
+LOW_CLEARANCE = 2.0         # metres; flying low it never gets closer than this to the ground or brush
+CROWN_BASE_SHARE = 0.45     # a tree's lowest branches start at this share of its height
+CROWN_MARGIN = 1.5          # metres kept below the lowest branches
+UNDER_CANOPY_SPEED = 0.4    # share of cruising speed under the trees (weaving between trunks)
+VERTICAL_SPEED = 12.0       # metres per second, dropping into or climbing out of a clearing
+
 # --- Window ---
 SCREEN_WIDTH = 1050         # Tile area is a square, sidebar takes up 250 px on the left side
 SCREEN_HEIGHT = 800

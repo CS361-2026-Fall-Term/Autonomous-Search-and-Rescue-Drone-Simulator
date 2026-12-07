@@ -22,13 +22,17 @@ class OptimisticGrid:
         self.height = known_map.height
         self.grid = known_map.grid  # for visualizer compatibility
 
+    def _passable(self, x, y):
+        return 0 <= x < self.width and 0 <= y < self.height and self.km.grid[y][x] != 1
+
     def get_neighbors(self, x, y):
         result = []
         for dx, dy in DIRECTIONS:
             nx, ny = x+dx, y+dy
-            if 0 <= nx < self.width and 0 <= ny < self.height:
-                if self.km.grid[ny][nx] != 1:  # free or unknown = passable
-                    result.append((nx, ny))
+            if self._passable(nx, ny):  # free or unknown = passable
+                if dx and dy and not (self._passable(nx, y) and self._passable(x, ny)):
+                    continue            # never clip the corner of a known obstacle
+                result.append((nx, ny))
         return result
 
 
@@ -75,6 +79,7 @@ class Rover:
         self.history = []
         self.scan_history = []
         self.replans = 0
+        self.blocked_steps = 0   # times a step was refused because it would enter an obstacle
         self.mode_history = []
         self.current_target = None
 
@@ -206,6 +211,18 @@ class Rover:
 
         if not self.path or len(self.path) < 2:
             return False
+
+        # Hard constraint: never enter an obstacle or clip its corner, whatever the plan says
+        # (the map may have changed since it was made). Check the real map, replan once.
+        if not self.ground_truth.safe_step(self.position, self.path[1]):
+            self._sense()
+            self.path = self._replan()
+            self.replans += 1
+            self.blocked_steps += 1
+            if (not self.path or len(self.path) < 2
+                    or not self.ground_truth.safe_step(self.position, self.path[1])):
+                self.path = []
+                return False
 
         self.history.append(self.position)
         self.position = self.path[1]

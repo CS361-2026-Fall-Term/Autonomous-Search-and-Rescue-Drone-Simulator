@@ -2,13 +2,16 @@
 
 # Getting Started
 
-Requires Python 3.10+.
+Requires Python 3.9+ (tested on 3.9 and 3.12) on macOS, Windows or Linux.
 
 ```
 pip install -r requirements.txt
 python game.py          # interactive search-and-rescue simulation
 python -m pytest        # run all tests (in tests/)
 ```
+
+On macOS use `python3` (and `python3 -m pip`). Running the tests without opening windows:
+`SDL_VIDEODRIVER=dummy python3 -m pytest`.
 
 ## macOS App
 
@@ -22,34 +25,86 @@ python3 -m PyInstaller --noconfirm --clean --windowed --name "Bear Grylls Bot" -
 
 The app bundle is created at `dist/Bear Grylls Bot.app`. The `images/` folder is
 bundled with the app, and `resources.py` resolves its path both in development
-and in PyInstaller builds.
+and in PyInstaller builds. The app isn't signed, so the first time macOS may say it
+"can't be opened": right-click it and choose **Open**, or run
+`xattr -dr com.apple.quarantine "dist/Bear Grylls Bot.app"` for a downloaded build.
+Comparison tables exported from the built app go to `~/Documents/Bear Grylls Bot/`
+(from source: `experiments/` in the project).
+
+## Using It
+
+1. **Setup.** Choose the person type, time since last seen, map size, landscape and weather on the
+   left; battery, ceiling (highest the drone may fly), launch point and search strategy on the right.
+   **Pick** then a map click sets the launch point (it must be a free tile); otherwise the drone
+   launches at the last known position. Click the map to set the last known position: the search starts.
+2. **Guide the search** with the map tools on the right panel. The drone isn't ordered around: it
+   re-weighs the probability map and replans (the panel's *Drone thinking* log says why).
+3. **Dashboard** (Tab, or the Dashboard button): every simulation as a card. Clone one, or run an
+   experiment preset (strategies, ceilings, batteries, with/without guidance) to get identical
+   searches that differ in one setting; Run all, Fast-forward, then **Table** to compare them and
+   **Export CSV**.
 
 **Controls (game.py):**
 
 | Input | Action |
 |-------|--------|
-| Left click | Send the drone to a tile |
-| Right click + drag | Select an area; its tiles are queued as targets |
-| P | Clear queued targets |
+| Left click | Use the map tool: **Boost** (likelier), **Set %** (exact probability per tile), **Exclude** (rule out), **Fly to** (send the drone) |
+| Shift-drag, right-drag (Mac: Ctrl- or Cmd-drag) | Use the map tool on a box (Fly to: search the box) |
+| Alt/Option-click | Boost: make less likely. Exclude: put the area back |
+| B / V / E / F, [ ] | Pick Boost / Set % / Exclude / Fly to; brush size |
+| Left drag, wheel, + / − | Move and zoom the map |
+| Tab or D | Dashboard of all simulations |
+| P | Clear queued fly-to targets |
 | X | Abort the current mission |
+| W | Next weather |
 | 1 – 6 | Toggle map layers: elevation colors, contour lines, target backlog, searched area, probability, planned A* route (or click them in the sidebar) |
 | Space | New map and mission |
 | Esc | Quit |
 
 The window can be resized or maximized; the map is repainted in more detail at larger sizes.
 
+## How the Drone Searches
+
+- **Obstacles.** A tile is an obstacle if the drone can't fly over it below its ceiling: mountain
+  peaks always (at the default 400 m ceiling, exactly the peaks), and with a lower ceiling also high
+  ground and tall vegetation (ground + vegetation height + clearance above the ceiling). Routes never
+  enter an obstacle or cut its corner; every step is checked again before the drone takes it.
+- **Vegetation.** Grassland, brush (1–3 m), deciduous forest (8–25 m) and conifers (20–45 m) differ
+  in how they look, how tall they are, and how much they hide a person from the camera.
+- **Probability.** A Bayesian map: prior (terrain, person type, distance) × operator guidance ×
+  what's been searched. Every look multiplies a tile by (1 − chance the camera would have spotted the
+  person there), so dense canopy is cleared slowly and open ground quickly.
+- **Under the canopy.** Where the goal is in woods tall enough to fly under, the crowns hide the
+  ground from above, and enough probability is at stake, the drone drops through a nearby clearing,
+  flies slowly between the trunks (it can see the forest floor, but only 3 tiles ahead) and climbs
+  back out through a clearing. It never passes through the crowns or under trees too short to fly
+  beneath. On the map it is drawn smaller as it descends, then seen through the leaves with a faint
+  ring around it. (The *Under trees* experiment compares searches with and without this.)
+- **Drone size.** The drone is drawn bigger the higher it flies and smaller as it comes down.
+- **Replanning.** The drone re-picks its goal when the operator changes the map, the ceiling changes,
+  its goal turns out to be already searched or excluded, a much better goal appears, or the battery
+  can't reach the goal and still get home.
+
 ## Code Layout
 
 | File | Component | Purpose |
 |------|-----------|---------|
-| `game.py` | Interface | Pygame window and main loop: input, then `Simulation.update(dt)`, then draw |
-| `renderer.py` | Display | All pygame drawing: cached satellite map, view cone, route, objects, drone, status text |
+| `game.py` | Interface | Pygame window and main loop: setup screen, search view and dashboard; input, then simulation updates, then draw |
+| `renderer.py` | Display | All pygame drawing of the map: cached satellite picture, view styles, probability/obstacle/excluded overlays, route, drone |
+| `operator_panel.py` | Interface | Right panel: battery, ceiling, launch point, strategy, view style, map tools, the drone's dialogue |
+| `dashboard.py` | Interface | Cards for every simulation, run/pause/clone/experiment controls, comparison table |
+| `minimap.py` | Display | Small numpy pictures of a simulation in each view style (terrain, heatmap, obstacles, tactical) |
 | `satellite.py` | Display | Procedural satellite-style map picture: terrain colors, tree crowns, texture, hillshading, contour lines |
-| `sidebar.py` | Interface | Google Maps-style operator panel: mission status, Pause / Reset / Show hidden buttons, map layer switches |
-| `simulation.py` | Navigation | Headless simulation: drone movement and mission flow, advanced by `update(dt)` |
-| `world.py` | Environment | Random terrain, elevation, and moisture, and conversion to a navigation grid |
-| `mission.py` | Navigation | Search logic: what to investigate next, when the person is found |
-| `target_identifier.py` | Navigation | Drone field of view, visibility through trees/mountains, object placement |
+| `sidebar.py` | Interface | Left panel: mission status, Pause / Reset / Show hidden buttons, map layer switches |
+| `simulation.py` | Navigation | Headless simulation: drone movement, mission flow, guidance, replanning, metrics |
+| `sim_manager.py` | Navigation | Several isolated simulations: create, clone, experiments, run, compare, CSV export |
+| `sim_config.py` | Navigation | Drone settings (`SimConfig`) and reproducible scenarios (`Scenario`) |
+| `belief.py` | Navigation | Bayesian probability map: observations, boost / set / exclude |
+| `strategies.py` | Navigation | Search strategies: probability-greedy, sweep (lawnmower), spiral |
+| `dialogue.py` | Navigation | The drone's timestamped internal dialogue |
+| `world.py` | Environment | Random terrain, elevation, vegetation, obstacles for a ceiling, and the navigation grid |
+| `mission.py` | Navigation | Search logic: what the camera sees, detections, belief updates |
+| `target_identifier.py` | Navigation | Drone field of view, visibility through vegetation/mountains, object placement |
 | `rover.py` | Navigation | Optimistic A* rover; `update(dt)` drives it in real time at `speed` tiles/second |
 | `astar.py`, `frontier.py`, `grid.py`, `sensor.py` | Navigation | Pathfinding, frontier exploration, occupancy grid, simulated lidar |
 | `integration.py` | Integration | Headless adapter for teammates (see `docs/INTEGRATION_GUIDE.md`) |
@@ -58,7 +113,8 @@ The window can be resized or maximized; the map is repainted in more detail at l
 | `docs/` | Documentation | Supporting guides |
 | `images/` | Display | Tile, drone, and background images |
 
-Everything except `game.py` and `renderer.py` runs without pygame, so it can be tested headless.
+Only `game.py`, `renderer.py`, `operator_panel.py`, `dashboard.py` and `sidebar.py` use pygame; the
+simulation runs headless, so it can be tested (and run many times over for experiments) without a window.
 
 # Project Goal 
 The main goal for our project is to create a system that accurately simulates a rescue drone operation in a realistic virtual environment while including user input options. The system will be composed of multiple components, and each are integrated in a way that allows for each component to be developed independent of other components. The core component is the **Environment Component**, which generates and holds the virtual environment and is responsible for obstacle generation as well. To simulate the drone the **Navigation Component** holds all drone data, and handles autonomous navigation and obstacle avoidance and target detection. The **Display Component** will display the virtual environment and the drone as well as its objectives in real time in a manner that is accessible and easily understandable for users. This will complement the **Interface Component** which presents the user with input options such as area targeting.

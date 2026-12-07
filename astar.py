@@ -28,8 +28,10 @@ def astar(grid, start: tuple, goal: tuple) -> tuple:
         path: List of (x, y) from start to goal, or None if unreachable.
         explored: List of visited nodes in order (useful for visualization).
     """
+    # Ties in f are broken toward the node nearer the goal (smaller h), so of several equally
+    # short routes the planner takes the straightest one (diagonals first, no staircases).
     open_set = []
-    heapq.heappush(open_set, (0, start))
+    heapq.heappush(open_set, (0, 0, start))
 
     came_from = {}
     g_score = {start: 0}
@@ -37,7 +39,7 @@ def astar(grid, start: tuple, goal: tuple) -> tuple:
     visited = set()
 
     while open_set:
-        _, current = heapq.heappop(open_set)
+        _, _, current = heapq.heappop(open_set)
 
         if current in visited:
             continue
@@ -59,6 +61,7 @@ def astar(grid, start: tuple, goal: tuple) -> tuple:
             if tentative_g < g_score.get(neighbor, float("inf")):
                 came_from[neighbor] = current
                 g_score[neighbor] = tentative_g
-                heapq.heappush(open_set, (tentative_g + heuristic(neighbor, goal), neighbor))
+                h = heuristic(neighbor, goal)
+                heapq.heappush(open_set, (tentative_g + h, h, neighbor))
 
     return None, explored

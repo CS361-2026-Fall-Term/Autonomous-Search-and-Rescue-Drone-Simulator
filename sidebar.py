@@ -72,11 +72,11 @@ WEATHER_ICON_COLORS = {              # icon color on the chosen option; the othe
 }
 
 SHORTCUTS = [
-    ("Left click", "Send drone"),
-    ("Right drag", "Search box"),
+    ("Left click", "Use map tool"),
+    ("Right drag", "Tool on a box"),
+    ("B V E F", "Pick map tool"),
+    ("Tab", "Dashboard"),
     ("Space", "New map"),
-    ("P", "Clear targets"),
-    ("Esc", "Quit"),
     ("X", "Abort Mission")
 ]
 

@@ -23,8 +23,16 @@ from target_identifier import (
     DETECT_THRESHOLD,
     is_person,
     weather_effects,
+    classify,
+    cover_factor,
+    get_cell,
+    get_visibility_under_canopy,
+    cover_under_canopy,
+    scan_under_canopy,
+    UNDER_CANOPY_VIEW_DEPTH,
 )
 from probability import tile_score
+from belief import BeliefMap, detection_probability, MAX_POD
 
 # How each kind of person is named on screen.
 PERSON_LABELS = {"CLIMBER": "Mountain climber", "HIKER": "Hiker",
@@ -32,8 +40,8 @@ PERSON_LABELS = {"CLIMBER": "Mountain climber", "HIKER": "Hiker",
 
 
 class Mission:
-    def __init__(self, grid, objects: dict, heading: str = "S", probability: list = None,
-                 weather: str = "CLEAR"):
+    def __init__(self, grid, objects: dict, heading: str = "S", probability=None,
+                 weather: str = "CLEAR", rng=None):
         """
         Args:
             grid: Rows of tile codes or Tile objects, indexed grid[y][x].
@@ -42,11 +50,25 @@ class Mission:
             probability: Optional probability[y][x] of the person being on each tile.
                 If None, the drone explores the nearest unseen tile first.
             weather: CLEAR, RAIN, FOG or NIGHT: how far and how well the drone can see.
+            rng: Optional random.Random. Given, spotting a person is a matter of chance: each
+                look spots them with its probability of detection (belief.detection_probability),
+                the same number the belief update uses. Without it, a person is always spotted
+                at or above DETECT_THRESHOLD visibility (deterministic, as before).
+
+        probability is kept as a BeliefMap (self.belief): every look the drone takes without
+        finding the person lowers the belief on the tiles it saw, by how well it could see them.
         """
         self.grid = grid
         self.objects = objects
         self.heading = heading
+        if probability is not None and not isinstance(probability, BeliefMap):
+            probability = BeliefMap(probability)
+        self.belief = probability
         self.probability = probability
+        self.rng = rng
+        self.last_cleared = 0.0      # share of the probability the last look cleared
+        self.last_pods = {}          # tile -> probability of detection of the last look
+        self.under_canopy = False    # set by the simulation while the drone flies low, under the trees
 
         self.found = None            # (x, y) of the person once identified
         self.queue = []              # POIs waiting to be investigated
@@ -76,27 +98,36 @@ class Mission:
     def look(self, pos: tuple):
         """Scan from pos with the current heading. Use at mission start."""
         # The cone always follows the drone, even after the person is found.
-        self.last_fov = get_fov_cells(pos, self.heading, get_grid_size(self.grid), depth=self.view_depth)
+        under = self.under_canopy
+        depth = min(self.view_depth, UNDER_CANOPY_VIEW_DEPTH) if under else self.view_depth
+        self.last_fov = get_fov_cells(pos, self.heading, get_grid_size(self.grid), depth=depth)
         if self.found is not None:
             return None
 
         # Only count tiles the drone could actually detect something on.
-        self.searched.update(
-            cell for cell in self.last_fov
-            if get_visibility(self.grid, pos, cell, self.heading, clarity=self.clarity) >= DETECT_THRESHOLD
-        )
+        see = get_visibility_under_canopy if under else get_visibility
+        visibility = {cell: see(self.grid, pos, cell, self.heading, clarity=self.clarity)
+                      for cell in self.last_fov}
+        self.searched.update(cell for cell, v in visibility.items() if v >= DETECT_THRESHOLD)
         self.searched.add(pos)
 
         self.percent_searched = (len(self.searched) / self.total_grid_size) * 100
 
-        detections = scan(self.grid, self.objects, pos, self.heading,
-                          depth=self.view_depth, clarity=self.clarity)
+        if under:
+            detections = scan_under_canopy(self.grid, self.objects, pos, self.heading, clarity=self.clarity)
+        else:
+            detections = scan(self.grid, self.objects, pos, self.heading,
+                              depth=self.view_depth, clarity=self.clarity)
+        if self.rng is not None:
+            detections = self._roll_for_people(detections, visibility, pos)
         self.last_detections = detections
         self._record(detections)
 
         person = find_person(detections)
         if person is not None:
             return self._mark_found(person)
+
+        self._update_belief(visibility, pos, detections)
 
         for poi in get_pois(detections):
             self._queue_poi(poi)
@@ -195,6 +226,47 @@ class Mission:
         if self.operator_target is not None:
             return (f"Flying to {self.operator_target}", str("{:.2f}".format(self.percent_searched)))
         return ("Searching autonomously", str("{:.2f}".format(self.percent_searched)))
+
+    # --- Probability of detection and the belief update ---
+
+    def pod(self, visibility: float, tile: tuple) -> float:
+        """Probability that one look at tile, with this visibility, spots a person there."""
+        if self.rng is None:   # deterministic detection: seen at the threshold, missed below it
+            return MAX_POD if visibility >= DETECT_THRESHOLD else 0.0
+        cover = cover_under_canopy if self.under_canopy else cover_factor
+        return detection_probability(visibility, cover(get_cell(self.grid, tile)))
+
+    def _update_belief(self, visibility: dict, pos: tuple, detections: list):
+        """The look found nobody: lower the belief on every tile it saw (Bayes)."""
+        self.last_pods = {}
+        if self.belief is None:
+            return
+        pods = {cell: self.pod(v, cell) for cell, v in visibility.items()}
+        pods[pos] = self.pod(100, pos)              # straight down at its own tile
+        # A tile with an unidentified "something" isn't cleared yet: it gets investigated.
+        for cell, reported, _ in detections:
+            if reported == "UNKNOWN":
+                pods.pop(cell, None)
+        self.last_pods = pods
+        self.last_cleared = self.belief.observe(pods)
+
+    def _roll_for_people(self, detections: list, visibility: dict, pos: tuple) -> list:
+        """
+        Chance-based detection for people: each person in view is spotted with this look's
+        probability of detection, whatever the fixed threshold says. Animals and rocks are
+        unchanged (the threshold rule).
+        """
+        kept = [d for d in detections if not is_person(self.objects.get(d[0]))]
+        cells = dict(visibility)
+        cells[pos] = 100
+        for cell, v in cells.items():
+            kind = self.objects.get(cell)
+            if not is_person(kind):
+                continue
+            if self.rng.random() < self.pod(v, cell):
+                shown = max(v, DETECT_THRESHOLD)
+                kept.append((cell, classify(kind, shown), shown))
+        return kept
 
     # --- Internal helpers ---
 

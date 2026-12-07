@@ -41,13 +41,17 @@ def test_rock_and_trees_follow_their_height_bands():
         assert (m[codes == TREE] <= TREE_LINE).all()
 
 
-def test_tree_heights_vary_and_only_trees_have_them():
-    low, high = config.TREE_HEIGHT
+def test_vegetation_heights_vary_and_only_vegetation_has_them():
+    from target_identifier import VEGETATION, VEGETATION_TILES, CONIFER
     for tm in natural_maps():
         codes, trees = np.array(tm.terrain), np.array(tm.tree_height)
-        assert (trees[codes != TREE] == 0).all()
-        assert trees[codes == TREE].min() >= low and trees[codes == TREE].max() <= high
-        assert trees[codes == TREE].max() - trees[codes == TREE].min() >= 10
+        assert (trees[~np.isin(codes, list(VEGETATION_TILES))] == 0).all()
+        for code in VEGETATION_TILES:
+            if (codes == code).any():
+                low, high = VEGETATION[code]["height"]
+                assert trees[codes == code].min() >= low and trees[codes == code].max() <= high
+        forest = np.isin(codes, [TREE, CONIFER])
+        assert trees[forest].max() - trees[forest].min() >= 10
 
 
 def test_maps_have_fields_and_trails():

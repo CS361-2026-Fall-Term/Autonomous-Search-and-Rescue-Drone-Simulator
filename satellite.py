@@ -16,7 +16,9 @@ import numpy as np
 
 import config
 from target_identifier import (WATER, SAND, TREE, MOUNTAIN, MOUNTAIN_TOP,
-                               BIG_MOUNTAIN, BIG_MOUNTAIN_PART, FIELD, TRAIL)
+                               BIG_MOUNTAIN, BIG_MOUNTAIN_PART, FIELD, TRAIL, CONIFER,
+                               FOREST_TILES)
+from target_identifier import BRUSH as BRUSH_TILE   # BRUSH below is the shrub color
 from world import WATER_LEVEL
 
 # Sizes below are in pixels at this tile size; other tile sizes scale them,
@@ -28,7 +30,7 @@ REFERENCE_TILE_PX = 15
 # and the path itself is drawn on top (see trail_layer).
 WATER_C, SAND_C, GRASS_C, FOREST_C, ROCK_C, SNOW_C, FIELD_C = range(7)
 LAYERS = 7
-TILE_COVER = {WATER: WATER_C, SAND: SAND_C, TREE: FOREST_C, MOUNTAIN: ROCK_C,
+TILE_COVER = {WATER: WATER_C, SAND: SAND_C, TREE: FOREST_C, CONIFER: FOREST_C, MOUNTAIN: ROCK_C,
               BIG_MOUNTAIN: ROCK_C, BIG_MOUNTAIN_PART: ROCK_C, MOUNTAIN_TOP: SNOW_C,
               FIELD: FIELD_C}
 
@@ -53,6 +55,7 @@ FOREST_FLOOR = (0.12, 0.15, 0.09)     # seen in gaps between tree crowns
 DARK_CANOPY = (0.04, 0.10, 0.05)
 MID_CANOPY = (0.09, 0.19, 0.07)
 LIGHT_CANOPY = (0.24, 0.38, 0.12)
+CONIFER_HUE = (0.03, 0.10, 0.08)      # dense conifers: very dark, slightly blue-green
 BRUSH = (0.17, 0.30, 0.09)            # shrubs and small trees in the open: between forest and grass
 LIGHT_BRUSH = (0.27, 0.43, 0.13)
 LOW_ROCK = (0.42, 0.39, 0.35)
@@ -81,7 +84,9 @@ STAND_TINT = 1.0        # how much whole stands (a few tiles across) differ: dar
 CREEK_TINT = 0.35       # trees by water are lighter (leafy alder, maple), like a creek seen from above
 OLD_GROWTH_TINT = 0.3   # tall old trees are darker
 BRUSH_DENSITY = 0.85    # chance of a shrub in each small cell inside a brush patch
-BRUSH_SHARE = 0.35      # roughly this share of open grass is brush (more of it next to forests)
+BRUSH_SHARE = 0.08      # a few stray shrubs on open grass; BRUSH tiles are filled with them
+CONIFER_DARKNESS = 0.55  # conifer stands are this much darker (and bluer) than leafy ones
+DECIDUOUS_LIGHT = 0.18   # leafy (deciduous) stands are this much lighter
 BRUSH_SIZE = 0.45       # shrubs are spaced this much closer than trees (and so are smaller)
 
 # Ground detail
@@ -178,7 +183,12 @@ def upsample(grid: np.ndarray, row_coords: np.ndarray, col_coords: np.ndarray,
     """
     rows = interpolation_matrix(row_coords, grid.shape[-2], smooth)
     cols = interpolation_matrix(col_coords, grid.shape[-1], smooth)
-    return rows @ grid @ cols.T
+    # On macOS, numpy built against Apple's Accelerate sets floating-point flags during float32
+    # matrix products even when the result is exact, which floods the console with
+    # "divide by zero / overflow encountered in matmul" warnings. The inputs here are finite
+    # interpolation weights, so silence those warnings for this product only.
+    with np.errstate(divide="ignore", over="ignore", invalid="ignore", under="ignore"):
+        return rows @ grid @ cols.T
 
 
 def value_noise(shape: tuple, cell: float, rng) -> np.ndarray:
@@ -247,7 +257,7 @@ def tile_cover(codes: np.ndarray) -> np.ndarray:
     cover = np.vectorize(lambda c: TILE_COVER.get(int(c), GRASS_C))(codes) if codes.size else codes.copy()
     trail = codes == TRAIL
     if trail.any():
-        padded = np.pad(codes == TREE, 1)
+        padded = np.pad(np.isin(codes, list(FOREST_TILES)), 1)
         rows, cols = codes.shape
         trees_around = sum(padded[1 + dy:1 + dy + rows, 1 + dx:1 + dx + cols]
                            for dy in (-1, 0, 1) for dx in (-1, 0, 1))
@@ -523,7 +533,7 @@ def canopy_color(lightness: np.ndarray) -> np.ndarray:
 
 def trees(forest: np.ndarray, meadow: np.ndarray, moisture: np.ndarray,
           patches: np.ndarray, rng, px_scale: float = 1.0, stature=None, clearing=None,
-          stands=None, near_water=None, brush=None) -> tuple:
+          stands=None, near_water=None, brush=None, conifer=None) -> tuple:
     """
     Individual tree crowns, and shrubs out in the open. Returns (coverage 0-1 per pixel,
     colors, shadow 0-1 per pixel). Crowns are dense inside forests, thin out at their edges,
@@ -536,7 +546,14 @@ def trees(forest: np.ndarray, meadow: np.ndarray, moisture: np.ndarray,
     density = FOREST_DENSITY * smoothstep(0.05, 0.6, forest) + MEADOW_TREES * meadow * moisture
     if clearing is not None:
         density = density * (1 - clearing)          # no trees on a trail
-    height, tint = crown_heights(density, rng, px_scale, stature, tints=True)
+    size = stature
+    if conifer is not None and conifer.any():
+        # Conifers: narrow, pointed crowns packed closely (a closed canopy), so they read as
+        # finer, darker texture than the broad round crowns of leafy trees.
+        base = stature if stature is not None else np.full(density.shape, 0.5, dtype=np.float32)
+        size = base * (1 - 0.75 * conifer)
+        density = np.minimum(1.0, density * (1 + 0.15 * conifer))
+    height, tint = crown_heights(density, rng, px_scale, size, tints=True)
     coverage = smoothstep(0.0, CROWN_EDGE, height)
 
     dy, dx = np.gradient(height * CROWN_RELIEF * px_scale)
@@ -550,6 +567,8 @@ def trees(forest: np.ndarray, meadow: np.ndarray, moisture: np.ndarray,
                  + 0.15 * (patches - 0.2) - 0.15 * (moisture - 0.5)
                  + CROWN_TINT * (tint - 0.5))
     color = canopy_color(np.clip(lightness, 0, 1)) * shade[..., None]
+    if conifer is not None and conifer.any():
+        color = color + (np.asarray(CONIFER_HUE, dtype=np.float32) * shade[..., None] - color) * (0.45 * conifer)[..., None]
 
     if brush is not None and brush.any():
         # Shrubs: smaller, lower crowns, a lighter green, each with its own shade.
@@ -716,9 +735,16 @@ def bake(codes, elevation, moisture, tile_w: int, tile_h: int, seed: int = 0,
     if grassy.any() and BRUSH_SHARE > 0:
         cutoff = np.quantile(brush_noise[grassy], 1 - BRUSH_SHARE)
         brush = smoothstep(cutoff - 0.08, cutoff + 0.08, brush_noise)
+    # Brush tiles are thick with shrubs; conifer stands are dark, leafy stands lighter.
+    brush_tiles = upsample((codes == BRUSH_TILE).astype(np.float32), row_coords, col_coords)
+    if brush_tiles.any():
+        brush = np.maximum(brush if brush is not None else 0, smoothstep(0.25, 0.6, brush_tiles))
+    conifer = upsample((codes == CONIFER).astype(np.float32), row_coords, col_coords)
+    leafy = upsample((codes == TREE).astype(np.float32), row_coords, col_coords)
+    stands = stands * 0.6 - CONIFER_DARKNESS * conifer + DECIDUOUS_LIGHT * leafy
     creek = smoothstep(0.02, 0.4, wide_blur(weights[WATER_C], tile_w))
     coverage, canopy, shadow = trees(weights[FOREST_C], weights[GRASS_C], m, patches, rng, k,
-                                     stature, clearing, stands, creek, brush)
+                                     stature, clearing, stands, creek, brush, conifer)
     image *= (1 - (1 - TREE_SHADOW) * shadow * (1 - coverage))[..., None]
     image = image * (1 - coverage[..., None]) + canopy * coverage[..., None]
 

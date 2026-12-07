@@ -21,6 +21,30 @@ SAND = 6
 MOUNTAIN_TOP = 7        # ground too high for the drone to fly over
 FIELD = 8               # bare earth: a field or meadow gone to mud
 TRAIL = 9               # hiking trail
+BRUSH = 10              # low brush and shrubs (1-3 m)
+CONIFER = 11            # dense conifers: tall, closed canopy (TREE is open deciduous forest)
+
+# Vegetation the drone has to see through and fly over. Each kind has a name for the
+# operator, a height range in metres (world.py picks a height per tile inside it), and how
+# much of the camera's view one tile of it lets through (0 hides everything, 1 hides nothing).
+# "cover" is how well it hides a person standing in it (used for the chance of spotting them).
+VEGETATION = {
+    EMPTY:   {"name": "Open grassland",   "height": (0, 1),   "see_through": 1.00, "cover": 1.00},
+    BRUSH:   {"name": "Low brush",        "height": (1, 3),   "see_through": 0.85, "cover": 0.80},
+    TREE:    {"name": "Deciduous forest", "height": (8, 25),  "see_through": 0.50, "cover": 0.60},
+    CONIFER: {"name": "Dense conifers",   "height": (20, 45), "see_through": 0.30, "cover": 0.35},
+}
+VEGETATION_TILES = {BRUSH, TREE, CONIFER}   # tiles with plants that stand above the ground
+FOREST_TILES = {TREE, CONIFER}              # tiles with trees (shelter, tree density)
+TERRAIN_NAMES = {EMPTY: "Open grassland", BRUSH: "Low brush", TREE: "Deciduous forest",
+                 CONIFER: "Dense conifers", MOUNTAIN: "Rocky slope", MOUNTAIN_TOP: "Peak",
+                 BIG_MOUNTAIN: "Rocky slope", BIG_MOUNTAIN_PART: "Rocky slope", WATER: "Water",
+                 SAND: "Beach", FIELD: "Bare field", TRAIL: "Hiking trail"}
+
+
+def terrain_name(tile) -> str:
+    """What the operator calls this terrain, e.g. "Dense conifers"."""
+    return TERRAIN_NAMES.get(tile, "Open grassland")
 
 # Every kind of mountain tile (used for terrain weights and priors).
 MOUNTAIN_TILES = {MOUNTAIN, MOUNTAIN_TOP, BIG_MOUNTAIN, BIG_MOUNTAIN_PART}
@@ -43,6 +67,8 @@ TERRAIN_PRIORS = {
     SAND: 0.8,       # beach near water
     WATER: 0.5,      # people are less likely to be in the water
     TREE: 1.2,       # people often get lost in the forest
+    CONIFER: 1.2,
+    BRUSH: 1.1,
     MOUNTAIN: 0.4,   # hard to reach
     FIELD: 0.9,      # open, easy to cross
     TRAIL: 1.3,      # most people stay on or near a trail
@@ -103,7 +129,7 @@ OBJECT_COUNT_AREA = 2000   # tiles the default counts are for
 
 # Where foxes and rocks tend to be. Bigger number = likelier; terrain not listed uses "other".
 OBJECT_TERRAIN = {
-    "ANIMAL": {TREE: 2.0, FIELD: 1.5, WATER: 0.0, "other": 1.0},    # foxes: woods and meadows, never in a lake
+    "ANIMAL": {TREE: 2.0, CONIFER: 2.0, BRUSH: 1.8, FIELD: 1.5, WATER: 0.0, "other": 1.0},    # foxes: woods and meadows, never in a lake
     "ROCK":   {MOUNTAIN: 3.0, SAND: 1.5, "other": 1.0},              # boulders: most common on the slopes
 }
 
@@ -122,13 +148,13 @@ def object_counts(width: int, height: int) -> dict:
 # Everyone can be on a mountain; climbers and hikers are much likelier to be.
 PERSON_TYPE_WEIGHTS = {
     # MOUNTAIN_TOP is 0 for everyone: the very tip of a mountain is a no-person zone.
-    "CLIMBER": {EMPTY: 0.4, TREE: 0.5, SAND: 0.2, WATER: 0.05, MOUNTAIN: 4.0, MOUNTAIN_TOP: 0.0,
+    "CLIMBER": {EMPTY: 0.4, TREE: 0.5, CONIFER: 0.4, BRUSH: 0.4, SAND: 0.2, WATER: 0.05, MOUNTAIN: 4.0, MOUNTAIN_TOP: 0.0,
                 FIELD: 0.3, TRAIL: 0.8},
-    "HIKER":   {EMPTY: 0.8, TREE: 1.3, SAND: 0.3, WATER: 0.1, MOUNTAIN: 2.0, MOUNTAIN_TOP: 0.0,
+    "HIKER":   {EMPTY: 0.8, TREE: 1.3, CONIFER: 1.2, BRUSH: 1.0, SAND: 0.3, WATER: 0.1, MOUNTAIN: 2.0, MOUNTAIN_TOP: 0.0,
                 FIELD: 0.5, TRAIL: 3.0},
-    "SWIMMER": {EMPTY: 0.4, TREE: 0.2, SAND: 1.5, WATER: 3.0, MOUNTAIN: 0.05, MOUNTAIN_TOP: 0.0,
+    "SWIMMER": {EMPTY: 0.4, TREE: 0.2, CONIFER: 0.15, BRUSH: 0.3, SAND: 1.5, WATER: 3.0, MOUNTAIN: 0.05, MOUNTAIN_TOP: 0.0,
                 FIELD: 0.3, TRAIL: 0.4},
-    "TOURIST": {EMPTY: 1.0, TREE: 1.2, SAND: 0.8, WATER: 0.5, MOUNTAIN: 0.2, MOUNTAIN_TOP: 0.0,
+    "TOURIST": {EMPTY: 1.0, TREE: 1.2, CONIFER: 1.0, BRUSH: 1.1, SAND: 0.8, WATER: 0.5, MOUNTAIN: 0.2, MOUNTAIN_TOP: 0.0,
                 FIELD: 0.9, TRAIL: 2.0},
 }
 
@@ -407,13 +433,35 @@ def starting_probabilities(grid) -> list:
 def tree_factor(drone_type: str = DEFAULT_DRONE_TYPE) -> float:
     """How much visibility one tree keeps for this drone type (0 to 1)."""
     return min(1.0, TREE_FACTOR * DRONE_TREE_MULTIPLIERS[drone_type])
+
+
+def vegetation_factor(tile, drone_type: str = DEFAULT_DRONE_TYPE) -> float:
+    """
+    How much visibility one tile of this vegetation keeps (0 to 1); 1 for anything else.
+    Deciduous forest (TREE) keeps exactly tree_factor(); the other kinds are scaled from it,
+    so a thermal camera sees through all of them better.
+    """
+    veg = VEGETATION.get(tile)
+    if veg is None or tile == EMPTY:
+        return 1.0
+    relative = veg["see_through"] / VEGETATION[TREE]["see_through"]
+    return min(1.0, tree_factor(drone_type) * relative)
+
+
+def cover_factor(tile, drone_type: str = DEFAULT_DRONE_TYPE) -> float:
+    """How visible a person standing on this tile is from above (1: in the open)."""
+    veg = VEGETATION.get(tile)
+    if veg is None:
+        return 1.0
+    return min(1.0, veg["cover"] * DRONE_TREE_MULTIPLIERS[drone_type])
   
 def get_visibility(grid, drone_pos: tuple, cell: tuple, heading: str, drone_type: str = DEFAULT_DRONE_TYPE,
                    clarity: float = 1.0) -> int:
     """
     Return visibility from 0 to 100 for a target cell.
 
-    Each tree on the path lowers visibility by tree_factor(drone_type).
+    Each tree on the path lowers visibility by tree_factor(drone_type); brush and dense
+    conifers by their own vegetation_factor (brush hides less, conifers hide more).
     A mountain peak (BLOCKING_TILES) on the path blocks visibility completely; the drone
     flies above ordinary mountain tiles, so they don't block its view.
     Terrain in the target cell itself does not count.
@@ -430,8 +478,55 @@ def get_visibility(grid, drone_pos: tuple, cell: tuple, heading: str, drone_type
 
         if tile == TREE:
             visibility *= factor
+        elif tile in VEGETATION_TILES:
+            visibility *= vegetation_factor(tile, drone_type)
 
     return int(round(visibility * clarity, 6))
+
+
+# Under the canopy the drone looks sideways between the trunks instead of down through the crowns.
+UNDER_CANOPY_VIEW_DEPTH = 3     # tiles it can see ahead between the trunks
+TRUNK_FACTOR = 0.8              # visibility kept past each tile of trunks
+UNDER_CANOPY_COVER = 0.9        # how visible a person under the trees is from below the branches
+
+
+def get_visibility_under_canopy(grid, drone_pos: tuple, cell: tuple, heading: str, clarity: float = 1.0) -> int:
+    """
+    Visibility 0-100 of cell for a drone flying low under the trees: the crowns no longer hide
+    the ground, but every tile of trunks between it and cell blocks a little (brush and peaks as usual).
+    """
+    visibility = 100.0
+    for pos in get_path_cells(drone_pos, heading, cell):
+        tile = get_cell(grid, pos)
+        if tile in BLOCKING_TILES:
+            return 0
+        if tile in FOREST_TILES:
+            visibility *= TRUNK_FACTOR
+        elif tile in VEGETATION_TILES:
+            visibility *= vegetation_factor(tile)
+    return int(round(visibility * clarity, 6))
+
+
+def cover_under_canopy(tile, drone_type: str = DEFAULT_DRONE_TYPE) -> float:
+    """How visible a person on this tile is to a drone flying low (crowns no longer in the way)."""
+    if tile in FOREST_TILES:
+        return min(1.0, UNDER_CANOPY_COVER * DRONE_TREE_MULTIPLIERS[drone_type])
+    return cover_factor(tile, drone_type)
+
+
+def scan_under_canopy(grid, objects: dict, drone_pos: tuple, heading: str, clarity: float = 1.0) -> list:
+    """Like scan(), for a drone flying low under the trees (shorter view, trunks instead of crowns)."""
+    detections = []
+    if drone_pos in objects:
+        detections.append((drone_pos, classify(objects[drone_pos], 100), 100))
+    for cell in get_fov_cells(drone_pos, heading, get_grid_size(grid), UNDER_CANOPY_VIEW_DEPTH):
+        if cell not in objects:
+            continue
+        visibility = get_visibility_under_canopy(grid, drone_pos, cell, heading, clarity)
+        reported = classify(objects[cell], visibility)
+        if reported is not None:
+            detections.append((cell, reported, visibility))
+    return detections
 
 
 def classify(obj_type: str, visibility: int):

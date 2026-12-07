@@ -3,7 +3,7 @@ import pytest
 import config
 import world
 from simulation import Simulation
-from target_identifier import (EMPTY, TREE, MOUNTAIN, MOUNTAIN_TOP, WATER, SAND, FIELD, TRAIL,
+from target_identifier import (EMPTY, TREE, MOUNTAIN, MOUNTAIN_TOP, WATER, SAND, FIELD, TRAIL, BRUSH, CONIFER,
                                get_fov_cells, BLOCKING_TILES)
 from world import TerrainMap
 
@@ -16,6 +16,7 @@ def make_sim(terrain=None, objects=None, width=7, height=7, speed=2.0, accelerat
     """
     sim = Simulation(width, height, speed=speed, seed=0, log=lambda *_: None,
                      acceleration=acceleration)
+    sim.config.detection = "threshold"   # these tests time exact flights: always spot what's in view
     sim.terrain.terrain = terrain or [[EMPTY] * width for _ in range(height)]
     sim.new_mission(objects if objects is not None else {})
     return sim
@@ -128,7 +129,7 @@ def test_regenerate_starts_a_new_mission():
 
 def test_randomize_only_uses_terrain_codes():
     terrain = TerrainMap(20, 16, seed=1)
-    allowed = {EMPTY, TREE, MOUNTAIN, MOUNTAIN_TOP, WATER, SAND, FIELD, TRAIL}
+    allowed = {EMPTY, TREE, MOUNTAIN, MOUNTAIN_TOP, WATER, SAND, FIELD, TRAIL, BRUSH, CONIFER}
     assert all(code in allowed for row in terrain.terrain for code in row)
     assert len(terrain.contours) == 16 and len(terrain.contours[0]) == 20
 
@@ -451,7 +452,9 @@ def test_altitude_changes_smoothly_on_real_terrain():
         for _ in range(64 * 20):
             sim.update(1 / 64)
             altitudes.append(sim.drone.altitude)
-            assert sim.drone.height_above_ground >= config.MIN_CLEARANCE - 1e-6
+            # Down under the trees (or dropping into a clearing) it keeps the low-flight clearance.
+            clearance = config.LOW_CLEARANCE if sim.flying_low else config.MIN_CLEARANCE
+            assert sim.drone.height_above_ground >= clearance - 1e-6
         jumps = [abs(b - a) for a, b in zip(altitudes, altitudes[1:])]
         assert max(jumps) < 8                                # metres per frame: no snapping
 

@@ -232,7 +232,12 @@ def test_drone_searches_with_the_missing_persons_own_map():
         expected = normalize(person_spawn_map(sim.terrain.terrain, sim.terrain.elevation,
                                               sim.lkp, kind))
         prob = sim.probability_map
-        assert sim.mission.probability is prob          # same map drawn and searched
+        # The drone searches by a live belief whose prior is exactly this map (the belief
+        # itself has already been lowered by the first look at launch).
+        assert sim.mission.probability is sim.belief
+        prior = sim.belief.prior / sim.belief.prior.sum()
+        assert all(math.isclose(prior[y][x], prob[y][x], rel_tol=1e-9, abs_tol=1e-15)
+                   for y in range(24) for x in range(30))
         assert math.isclose(sum(map(sum, prob)), 1.0)
         # Same shape as the person's spawn map wherever the person could be.
         (px, py), = [p for p, t in sim.mission.objects.items() if is_person(t)]

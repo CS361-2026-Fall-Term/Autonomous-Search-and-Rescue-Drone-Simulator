@@ -11,6 +11,7 @@ import math
 import heapq
 import config
 from target_identifier import (MOUNTAIN_TOP, MOUNTAIN, EMPTY, TREE, WATER, SAND, FIELD, TRAIL, MOUNTAIN_TILES,
+                               BRUSH, CONIFER, FOREST_TILES,
                                get_cell, get_grid_size, person_weight)
 
 # How each factor changes a tile's weight. 1.0 would mean no change.
@@ -22,15 +23,16 @@ TREE_BONUS = 0.3
 # TREE_BONUS = 0.5          # a tile surrounded by trees is weighted this much higher
 DISTANCE_WEIGHT = 0.1     # how much travel distance counts against a tile when ranking
 TILE_OBSCURITY_WEIGHT = {MOUNTAIN_TOP: 1.25, MOUNTAIN:1.25, TREE:1.5, EMPTY:1, WATER: 1.15, SAND:0.95,
-                         FIELD: 0.95, TRAIL: 1.1}
+                         FIELD: 0.95, TRAIL: 1.1, BRUSH: 1.2, CONIFER: 1.6}
 TILE_TRAVERSAL_WEIGHT = {MOUNTAIN_TOP: 5,MOUNTAIN:2.0, TREE:1.5, EMPTY:1, WATER: 2.5, SAND:1,
-                         FIELD: 1.1, TRAIL: 0.6}   # trails are the easiest way to get anywhere
+                         FIELD: 1.1, TRAIL: 0.6,   # trails are the easiest way to get anywhere
+                         BRUSH: 1.3, CONIFER: 1.8}  # thick brush and dense conifers are slow going
 
 # How hard each kind of person finds each terrain to cross, where it differs from
 # TILE_TRAVERSAL_WEIGHT. Climbers get up mountains easily, swimmers cross water easily.
 PERSON_TRAVERSAL = {
     "CLIMBER": {MOUNTAIN: 1.2, MOUNTAIN_TOP: 2.0},
-    "HIKER":   {MOUNTAIN: 1.6, MOUNTAIN_TOP: 3.5, TREE: 1.2},
+    "HIKER":   {MOUNTAIN: 1.6, MOUNTAIN_TOP: 3.5, TREE: 1.2, CONIFER: 1.4},
     "SWIMMER": {WATER: 1.0, MOUNTAIN: 3.0, MOUNTAIN_TOP: 8.0},
     "TOURIST": {},
 }
@@ -64,7 +66,7 @@ def weather_weight(grid, pos: tuple, tile: int, behavior: dict) -> float:
     return weight
 
 def tree_density(grid, pos: tuple) -> float:
-    """Fraction (0 to 1) of the tiles in the 3x3 block around pos that are trees."""
+    """Fraction (0 to 1) of the tiles in the 3x3 block around pos that are trees (any forest)."""
     x, y = pos
     width, height = get_grid_size(grid)
     trees = 0
@@ -74,7 +76,7 @@ def tree_density(grid, pos: tuple) -> float:
             nx, ny = x + dx, y + dy
             if 0 <= nx < width and 0 <= ny < height:
                 total += 1
-                if get_cell(grid, (nx, ny)) == TREE:
+                if get_cell(grid, (nx, ny)) in FOREST_TILES:
                     trees += 1
     return trees / total
 

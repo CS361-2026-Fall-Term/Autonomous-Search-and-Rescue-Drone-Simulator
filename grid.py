@@ -40,5 +40,16 @@ class Grid:
         return 0 <= x < self.width and 0 <= y < self.height and self.grid[y][x] == 0
 
     def get_neighbors(self, x: int, y: int) -> list:
-        """Return free 8-connected neighbors of (x, y)."""
-        return [(x+dx, y+dy) for dx, dy in DIRECTIONS if self.is_free(x+dx, y+dy)]
+        """
+        Return free 8-connected neighbors of (x, y). A diagonal neighbor only counts if both
+        tiles beside the move are free too, so a path never clips the corner of an obstacle.
+        """
+        return [(x+dx, y+dy) for dx, dy in DIRECTIONS
+                if self.is_free(x+dx, y+dy)
+                and (dx == 0 or dy == 0 or (self.is_free(x+dx, y) and self.is_free(x, y+dy)))]
+
+    def safe_step(self, a: tuple, b: tuple) -> bool:
+        """True if one step from a to the neighbouring cell b is allowed (see get_neighbors)."""
+        if max(abs(a[0] - b[0]), abs(a[1] - b[1])) != 1:
+            return False
+        return b in self.get_neighbors(*a)
