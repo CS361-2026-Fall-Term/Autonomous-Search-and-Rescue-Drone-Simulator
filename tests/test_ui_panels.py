@@ -73,10 +73,15 @@ def test_dashboard_draws_cards_and_table_and_its_buttons_work(screen):
     board.draw(screen, m, a, (0, 0))
     actions = [action for _, action in board._buttons]
     kinds = {action[0] for action in actions}
-    assert {"new", "run_all", "pause_all", "fast", "compare", "export", "open", "clone", "reset"} <= kinds
+    assert {
+        "new", "run_all", "remove_all", "pause_all", "fast", "compare", "export", "open", "clone", "reset"
+    } <= kinds
     open_rect = next(rect for rect, action in board._buttons if action[0] == "open" and action[1] is a)
     click = pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=open_rect.center)
     assert board.handle_event(click) == ("open", a)
+    remove_all_rect = next(rect for rect, action in board._buttons if action[0] == "remove_all")
+    click = pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=remove_all_rect.center)
+    assert board.handle_event(click) == ("remove_all",)
     board.compare = True
     board.draw(screen, m, a, (0, 0))
 
@@ -86,7 +91,14 @@ def test_game_tools_change_the_belief_and_dashboard_round_trip(screen):
     g = Game(seed=3)
     try:
         g.start_mission((25, 20))
-        assert g.mode == "sim" and not g.entry.paused
+        assert g.mode == "sim" and g.entry.paused and g.sim.paused and g.sim.elapsed == 0
+        g.manager.step(1)
+        assert g.sim.elapsed == 0
+        g.draw()
+        prompt_lines = g.renderer.panel._wrap("Click play to start the mission", g.renderer.panel.headline_font,
+                                              g.renderer.panel.rect.width - 2 * g.renderer.panel.pad)
+        rendered_text = {text for text, _, _ in g.renderer.panel._text_cache}
+        assert all(line in rendered_text for line in prompt_lines)
         g.renderer.operator.tool = "exclude"
         g.use_tool((5, 5), corner=(8, 8))
         assert g.sim.belief.excluded[5:9, 5:9].all()
@@ -106,6 +118,15 @@ def test_game_tools_change_the_belief_and_dashboard_round_trip(screen):
         assert len(g.manager.entries) == 2
         g.dashboard_action(("open", g.manager.entries[1]))
         assert g.sim is g.manager.entries[1].sim and g.mode == "sim"
+        g.operator_action(("dashboard",))
+        g.dashboard.fast_forward = True
+        g.dashboard_action(("remove_all",))
+        assert not g.manager.entries and g.entry is None and g.sim is None
+        assert g.dashboard.selected is None and not g.dashboard.fast_forward
+        g.draw()
+        assert all(action[0] != "remove_all" for _, action in g.dashboard._buttons)
+        g.dashboard_action(("new",))
+        assert len(g.manager.entries) == 1 and g.entry is g.manager.entries[0]
         g.draw()
     finally:
         g.renderer.close()

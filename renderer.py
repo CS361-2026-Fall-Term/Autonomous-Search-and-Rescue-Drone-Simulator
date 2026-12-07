@@ -549,7 +549,9 @@ class Renderer:
                         setup_map_size=getattr(sim, "requested_size", None) if lkp else None,
                         setup_landscape=getattr(sim, "requested_landscape", None) if lkp else None,
                         setup_weather=getattr(sim, "weather", None) if lkp else None,
-                        weather=None if lkp else getattr(sim, "weather", None))
+                        weather=None if lkp else getattr(sim, "weather", None),
+                        ready_to_start=(sim.mission is not None and sim.paused and not sim.started
+                                        and sim.mission_summary is None))
         if self.operator is not None and self.panel_info is not None:
             self.operator.draw(self.screen, self.panel_info, self.mouse_pos)
 

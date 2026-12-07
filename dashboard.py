@@ -133,6 +133,7 @@ class Dashboard:
             ("+ New simulation", ("new",), False, True),
             ("Run all", ("run_all",), False, True),
             ("Pause all", ("pause_all",), False, True),
+            ("Remove all", ("remove_all",), False, bool(manager.entries)),
             ("Fast-forward" + (" (on)" if self.fast_forward else ""), ("fast",), self.fast_forward, True),
             ("Table" if not self.compare else "Cards", ("compare",), self.compare, True),
             ("Export CSV", ("export",), False, bool(manager.entries)),

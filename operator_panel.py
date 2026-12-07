@@ -17,7 +17,7 @@ from sim_manager import VIEW_STYLES
 
 PANEL_WIDTH = 300   # points
 
-TOOLS = [("boost", "Boost"), ("set", "Set %"), ("exclude", "Exclude"), ("fly", "Fly to")]
+TOOLS = [("fly", "Fly to"), ("boost", "Boost"), ("set", "Set %"), ("exclude", "Exclude")]
 TOOL_COLORS = {
     "boost": (249, 171, 0),     # amber: likelier
     "set": (161, 66, 244),      # purple: an exact value
@@ -57,7 +57,7 @@ class OperatorPanel:
         self._text_cache = {}
 
         # What the operator chose (kept when the window is resized: see keep).
-        self.tool = "boost"
+        self.tool = "fly"
         self.set_index = SET_VALUES.index(0.02)
         self.brush = 1
         self.picking_launch = False
@@ -292,16 +292,17 @@ class OperatorPanel:
         surface.blit(self.text("Map view", self.section_font, SECONDARY), (left + pad, self.style_caption_y))
         self._segments(surface, self.style_rects, VIEW_STYLES, info.get("style"), mouse)
         surface.blit(self.text("Map tool" + ("  (after the last known position)" if setup else ""),
-                               self.section_font, SECONDARY), (left + pad, self.tool_caption_y))
+            self.section_font, SECONDARY), (left + pad, self.tool_caption_y))
         self._segments(surface, self.tool_rects, dict(TOOLS), None if self.picking_launch else self.tool, mouse,
-                       enabled=not setup, colors=TOOL_COLORS)
-        for name, label, value in (("value", "Value", f"{self.set_value:.1%}".replace(".0%", "%")),
-                                   ("brush", "Brush", str(self.brush))):
-            r = self.option_rects[name]
-            surface.blit(self.text(label, self.small_font, SECONDARY), (r.left, r.top + px(1)))
-            v = self.text(value, self.value_font, TEXT)
-            surface.blit(v, (r.left, r.bottom - v.get_height()))
-            self._stepper(surface, name, mouse)
+        enabled=not setup, colors=TOOL_COLORS)
+        if self.tool == 'set':
+            for name, label, value in (("value", "Value", f"{self.set_value:.1%}".replace(".0%", "%")),
+                                    ("brush", "Brush", str(self.brush))):
+                r = self.option_rects[name]
+                surface.blit(self.text(label, self.small_font, SECONDARY), (r.left, r.top + px(1)))
+                v = self.text(value, self.value_font, TEXT)
+                surface.blit(v, (r.left, r.bottom - v.get_height()))
+                self._stepper(surface, name, mouse)
         if self.picking_launch:
             hint, color = "Click a free tile on the map to launch from there.", TOOL_COLORS["launch"]
         elif setup:

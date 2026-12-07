@@ -491,7 +491,7 @@ class Sidebar:
              show_hidden: bool, views: dict, mouse_pos: tuple, waiting_for_lkp: bool,person: str = None, elapsed_hours=None,
              mission_summary: dict = None, setup_person_type: str = None, elapsed_minutes: int = None,
              setup_map_size: tuple = None, setup_landscape: dict = None, setup_weather: str = None,
-             weather: str = None):
+             weather: str = None, ready_to_start: bool = False):
         self._mouse = mouse_pos
         if setup_map_size is not None:
             self.map_size = tuple(setup_map_size)
@@ -504,7 +504,8 @@ class Sidebar:
         if elapsed_minutes is not None:
             self.elapsed_minutes = elapsed_minutes
 
-        self._action(surface, self.pause_rect, "Resume" if paused else "Pause",
+
+        self._action(surface, self.pause_rect, "Play" if paused else "Pause",
                      "play" if paused else "pause", mouse_pos, primary=True)
         if mission_summary is None:
             self._action(surface, self.reset_rect, "Reset", "reset", mouse_pos)
@@ -515,7 +516,7 @@ class Sidebar:
         if mission_summary is not None:
             self._draw_mission_summary(surface, mission_summary)
         else:
-            self._draw_status(surface, status, waiting_for_lkp, person, elapsed_hours, weather)
+            self._draw_status(surface, status, waiting_for_lkp, person, elapsed_hours, weather, ready_to_start)
 
         if waiting_for_lkp and mission_summary is None:
             self._draw_landscape(surface)
@@ -567,7 +568,8 @@ class Sidebar:
         result_text = self.text(summary["result"], result_font, result_color)
         surface.blit(result_text, result_text.get_rect(center=card.center))
 
-    def _draw_status(self, surface, status, waiting_for_lkp, person=None, elapsed_hours=None, weather=None):
+    def _draw_status(self, surface, status, waiting_for_lkp, person=None, elapsed_hours=None, weather=None,
+                     ready_to_start=False):
         px, pad = self.px, self.pad
         inner = self.rect.width - 2 * pad
         if waiting_for_lkp:
@@ -581,8 +583,10 @@ class Sidebar:
             return
 
         headline, *details = status
+        if ready_to_start:
+            headline = "Click play to start the mission"
         for i, line in enumerate(self._wrap(headline, self.headline_font, inner)):
-            surface.blit(self.text(line, self.headline_font, TEXT),
+            surface.blit(self.text(line, self.headline_font, BLUE if ready_to_start else TEXT),
                          (pad, self.headline_y + i * self.headline_line_h))
         values = [detail.split(": ", 1)[-1] for detail in details]   # position, searched, speed, altitude, battery
         rows = [("person", "Target", person or "Unknown")]

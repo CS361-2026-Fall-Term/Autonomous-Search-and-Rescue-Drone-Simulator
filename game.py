@@ -656,9 +656,9 @@ class Game:
         r.probability_map = self.sim.probability_map
         r.p_max = max(max(row) for row in self.sim.probability_map)
         if self.entry is not None:
-            self.manager.set_paused(self.entry, False)
+            self.manager.set_paused(self.entry, True)
         else:
-            self.sim.paused = False
+            self.sim.paused = True
         self.mode = "sim"
 
     def get_lkp(self):
@@ -692,6 +692,12 @@ class Game:
             for e in manager.entries:
                 if e.sim.mission is not None and not e.finished:
                     manager.set_paused(e, False)
+        elif kind == "remove_all":
+            manager.remove_all()
+            self.entry = self.sim = None
+            board.selected = None
+            board.fast_forward = False
+            board.message = ""
         elif kind == "pause_all":
             for e in manager.entries:
                 manager.set_paused(e, True)

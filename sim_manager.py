@@ -158,6 +158,9 @@ class SimulationManager:
         if entry in self.entries:
             self.entries.remove(entry)
 
+    def remove_all(self):
+        self.entries.clear()
+
     def reset(self, entry: SimEntry):
         """Start the same scenario again from the beginning (paused), keeping its settings."""
         source = entry.sim
