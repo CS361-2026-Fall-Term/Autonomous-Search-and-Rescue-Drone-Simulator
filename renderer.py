@@ -823,6 +823,8 @@ class Renderer:
         self._contours = contours
         self._satellite_key = key
         self._composite_key = None
+        self._tint_key = None         # the preview and full picture share a key but not a size
+        self._layer_key = None
         self._static_key = None
         self._backdrop_key = None
 
