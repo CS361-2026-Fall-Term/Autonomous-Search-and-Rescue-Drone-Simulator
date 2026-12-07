@@ -127,6 +127,13 @@ def test_game_tools_change_the_belief_and_dashboard_round_trip(screen):
         assert all(action[0] != "remove_all" for _, action in g.dashboard._buttons)
         g.dashboard_action(("new",))
         assert len(g.manager.entries) == 1 and g.entry is g.manager.entries[0]
+        g.operator_action(("dashboard",))
+        g.draw()
+        g.dashboard.fast_forward = True
+        g.dashboard_action(("remove", g.entry))
+        assert not g.manager.entries and g.entry is None and g.sim is None
+        assert g.dashboard.selected is None and not g.dashboard.fast_forward
+        assert g.mode == "dashboard"
         g.draw()
     finally:
         g.renderer.close()

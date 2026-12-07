@@ -313,8 +313,8 @@ class Game:
             self.sim.clear_targets()
         elif key == pygame.K_g:
             r.toggle_coords()
-        elif key == pygame.K_w:
-            self.sim.set_weather(next_weather(self.sim.weather))
+        # elif key == pygame.K_w:
+        #     self.sim.set_weather(next_weather(self.sim.weather))
         elif key in ZOOM_IN_KEYS or key in ZOOM_OUT_KEYS:
             self.zoom_key(key)
         elif key in TOOL_KEYS and r.operator is not None:
@@ -750,8 +750,10 @@ class Game:
                     self.entry = manager.entries[0]
                     self.sim = self.entry.sim
                 else:
-                    self._activate(manager.add(self._new_sim(), paused=True))
-                    self.mode = "dashboard"
+                    self.entry = self.sim = None
+                    board.selected = None
+                    board.fast_forward = False
+                    board.message = ""
 
     # --- Main loop ---
 

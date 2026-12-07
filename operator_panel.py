@@ -268,7 +268,7 @@ class OperatorPanel:
         surface.blit(self.text("Drone", self.section_font, SECONDARY), (left + pad, self.drone_caption_y))
         battery_ok = not started
         rows = [("battery", "Battery", f"{config.battery_minutes:g} min", battery_ok),
-                ("altitude", "Ceiling", f"{config.max_altitude:.0f} m", True)]
+                ("altitude", "Ceiling", f"{config.max_altitude:.0f} m", battery_ok)]
         for name, label, value, enabled in rows:
             r = self.rows[name]
             surface.blit(self.text(label, self.body_font, TEXT if enabled else SECONDARY),

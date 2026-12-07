@@ -17,9 +17,11 @@ from sidebar import (make_font, SURFACE, TEXT, SECONDARY, DIVIDER, HOVER, BLUE, 
                      BLUE_TONAL_HOVER, GREEN, AMBER, RED, WINDOW_BG)
 from sim_config import STRATEGIES
 from sim_manager import VIEW_STYLES, SPEEDS, COMPARE_COLUMNS, EXPERIMENTS
+from simulation import BATTERY_OUTCOMES
 
 STATE_COLORS = {"Found": GREEN, "Running": BLUE, "Returning": AMBER, "Ready": SECONDARY,
-                "Paused": AMBER, "Landed": AMBER, "Lost": RED, "Aborted": RED, "Setup": SECONDARY}
+                "Paused": AMBER, "Landed": AMBER, "Lost": RED, "Out of Battery": RED,
+                "Aborted": RED, "Setup": SECONDARY}
 # Which way is better for each compared number (for highlighting the best simulation).
 BEST = {"time_to_find": min, "area_covered": max, "battery_used": min, "replans": min,
         "probability_cleared": max, "distance_flown": min}
@@ -141,7 +143,10 @@ class Dashboard:
         # Second row: speed, global style, experiments.
         y2 = px(60)
         surface.blit(self.text("Speed", self.small_font, SECONDARY), (pad, y2 + px(8)))
-        x = self._row(surface, pad + px(40), y2, [(f"{s}×", ("speed", s), False, True) for s in SPEEDS], mouse)
+        speeds = {entry.speed for entry in manager.entries}
+        active_speed = next(iter(speeds)) if len(speeds) == 1 else None
+        x = self._row(surface, pad + px(40), y2,
+                      [(f"{s}x", ("speed", s), s == active_speed, True) for s in SPEEDS], mouse)
         surface.blit(self.text("View", self.small_font, SECONDARY), (x + px(10), y2 + px(8)))
         x = self._row(surface, x + px(44), y2,
                       [("Own", ("style", None), manager.global_style is None, True)]
@@ -197,7 +202,7 @@ class Dashboard:
             pygame.draw.rect(surface, BLUE, rect, max(2, px(2)), border_radius=px(10))
         self._buttons.append((rect, ("select", entry)))      # clicking the card selects it (buttons first)
         inner = rect.inflate(-px(24), 0)
-        state = entry.state_label()
+        state = "Out of Battery" if sim.outcome in BATTERY_OUTCOMES else entry.state_label()
         chip = self.text(state, self.button_font, STATE_COLORS.get(state, SECONDARY))
         chip_rect = chip.get_rect(topright=(inner.right, rect.top + px(11)))
         name = self._fit(entry.name + ("  ●" if entry is focused else ""), self.head_font,
