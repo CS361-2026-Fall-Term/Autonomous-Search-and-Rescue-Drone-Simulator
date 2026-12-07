@@ -507,8 +507,8 @@ class Sidebar:
 
         self._action(surface, self.pause_rect, "Play" if paused else "Pause",
                      "play" if paused else "pause", mouse_pos, primary=True)
-        if mission_summary is None:
-            self._action(surface, self.reset_rect, "Reset", "reset", mouse_pos)
+        # if mission_summary is None:
+        self._action(surface, self.reset_rect, "Reset", "reset", mouse_pos)
         self._action(surface, self.debug_rect, "Hide Unknown" if show_hidden else "Show Unknown",
                      "eye" if show_hidden else "eye_off", mouse_pos)
 
