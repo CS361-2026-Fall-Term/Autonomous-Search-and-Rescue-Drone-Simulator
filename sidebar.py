@@ -505,7 +505,8 @@ class Sidebar:
             self.elapsed_minutes = elapsed_minutes
 
 
-        self._action(surface, self.pause_rect, "Play" if paused else "Pause",
+        pause_label = "Pause" if not paused else ("Play" if ready_to_start else "Resume")
+        self._action(surface, self.pause_rect, pause_label,
                      "play" if paused else "pause", mouse_pos, primary=True)
         # if mission_summary is None:
         self._action(surface, self.reset_rect, "Reset", "reset", mouse_pos)

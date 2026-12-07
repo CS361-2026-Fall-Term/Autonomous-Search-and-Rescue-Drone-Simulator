@@ -11,6 +11,7 @@ import pytest
 import minimap
 from dashboard import Dashboard
 from operator_panel import OperatorPanel, PANEL_WIDTH
+from sidebar import Sidebar
 from sim_config import Scenario, SimConfig
 from sim_manager import SimulationManager, VIEW_STYLES
 
@@ -65,6 +66,21 @@ def test_operator_panel_draws_with_a_live_dialogue(screen):
                         "launch": "x", "style": "terrain", "hover": ["a", "b"], "dialogue": e.sim.dialogue}, (0, 0))
 
 
+def test_pause_button_label_distinguishes_play_from_unpause(screen):
+    panel = Sidebar(280, 860)
+
+    def draw(paused, ready_to_start):
+        panel._text_cache.clear()
+        status = ("Mission", "Position: 0, 0", "Searched: 0%", "Speed: 0", "Altitude: 0",
+                  "Battery: 100%")
+        panel.draw(screen, status, 60, paused, False, {}, (0, 0), False, ready_to_start=ready_to_start)
+        return {text for text, _, _ in panel._text_cache}
+
+    assert "Play" in draw(paused=True, ready_to_start=True)
+    assert "Pause" in draw(paused=False, ready_to_start=False)
+    assert "Resume" in draw(paused=True, ready_to_start=False)
+
+
 def test_dashboard_draws_cards_and_table_and_its_buttons_work(screen):
     m = SimulationManager()
     a = ready(m)
@@ -91,14 +107,16 @@ def test_game_tools_change_the_belief_and_dashboard_round_trip(screen):
     g = Game(seed=3)
     try:
         g.start_mission((25, 20))
-        assert g.mode == "sim" and g.entry.paused and g.sim.paused and g.sim.elapsed == 0
-        g.manager.step(1)
-        assert g.sim.elapsed == 0
+        assert g.mode == "sim" and not g.entry.paused and not g.sim.paused and g.sim.elapsed == 0
+        g.manager.step(0.1)
+        assert g.sim.elapsed > 0 and g.sim.started
+        g.toggle_pause()
+        assert g.entry.paused and g.sim.paused
+        g.renderer.panel._text_cache.clear()
         g.draw()
-        prompt_lines = g.renderer.panel._wrap("Click play to start the mission", g.renderer.panel.headline_font,
-                                              g.renderer.panel.rect.width - 2 * g.renderer.panel.pad)
         rendered_text = {text for text, _, _ in g.renderer.panel._text_cache}
-        assert all(line in rendered_text for line in prompt_lines)
+        assert "Click play to start the mission" not in rendered_text
+        assert "Resume" in rendered_text
         g.renderer.operator.tool = "exclude"
         g.use_tool((5, 5), corner=(8, 8))
         assert g.sim.belief.excluded[5:9, 5:9].all()

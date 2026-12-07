@@ -293,7 +293,7 @@ class Game:
                     r.toggle_debug()
                 elif r.pause_button_hb.collidepoint(event.pos):
                     self.toggle_pause()   # stops (or resumes) this simulation; the sidebar shows speed 0
-                elif r.reset_button_hb.collidepoint(event.pos) and self.sim.mission_summary is None:
+                elif r.reset_button_hb.collidepoint(event.pos):
                     self._restart_setup()
                 elif r.view_at(event.pos):
                     r.toggle_view(r.view_at(event.pos))
@@ -656,9 +656,9 @@ class Game:
         r.probability_map = self.sim.probability_map
         r.p_max = max(max(row) for row in self.sim.probability_map)
         if self.entry is not None:
-            self.manager.set_paused(self.entry, True)
+            self.manager.set_paused(self.entry, False)
         else:
-            self.sim.paused = True
+            self.sim.paused = False
         self.mode = "sim"
 
     def get_lkp(self):

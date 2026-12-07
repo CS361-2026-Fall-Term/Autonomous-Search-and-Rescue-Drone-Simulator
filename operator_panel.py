@@ -17,7 +17,7 @@ from sim_manager import VIEW_STYLES
 
 PANEL_WIDTH = 300   # points
 
-TOOLS = [("fly", "Fly to"), ("boost", "Boost"), ("set", "Set %"), ("exclude", "Exclude")]
+TOOLS = [("boost", "Boost"), ("set", "Set %"), ("exclude", "Exclude"), ("fly", "Fly to")]
 TOOL_COLORS = {
     "boost": (249, 171, 0),     # amber: likelier
     "set": (161, 66, 244),      # purple: an exact value
@@ -57,7 +57,7 @@ class OperatorPanel:
         self._text_cache = {}
 
         # What the operator chose (kept when the window is resized: see keep).
-        self.tool = "fly"
+        self.tool = "boost"
         self.set_index = SET_VALUES.index(0.02)
         self.brush = 1
         self.picking_launch = False
@@ -268,7 +268,7 @@ class OperatorPanel:
         surface.blit(self.text("Drone", self.section_font, SECONDARY), (left + pad, self.drone_caption_y))
         battery_ok = not started
         rows = [("battery", "Battery", f"{config.battery_minutes:g} min", battery_ok),
-                ("altitude", "Ceiling", f"{config.max_altitude:.0f} m", battery_ok)]
+                ("altitude", "Ceiling", f"{config.max_altitude:.0f} m", True)]
         for name, label, value, enabled in rows:
             r = self.rows[name]
             surface.blit(self.text(label, self.body_font, TEXT if enabled else SECONDARY),
