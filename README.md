@@ -31,6 +31,7 @@ and in PyInstaller builds.
 | Left click | Send the drone to a tile |
 | Right click + drag | Select an area; its tiles are queued as targets |
 | P | Clear queued targets |
+| X | Abort the current mission |
 | 1 – 6 | Toggle map layers: elevation colors, contour lines, target backlog, searched area, probability, planned A* route (or click them in the sidebar) |
 | Space | New map and mission |
 | Esc | Quit |

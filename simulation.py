@@ -27,6 +27,7 @@ from world import TerrainMap, MIN_START_AREA_SHARE
 OUTCOME_FOUND = "found"                         # person identified
 OUTCOME_LOW_BATTERY = "low_battery"             # flew home and landed before the battery ran out
 OUTCOME_BATTERY_DEPLETED = "battery_depleted"   # battery ran out in the air
+OUTCOME_ABORTED = "aborted"                     # operator ended the mission early
 BATTERY_OUTCOMES = (OUTCOME_LOW_BATTERY, OUTCOME_BATTERY_DEPLETED)
 
 
@@ -568,6 +569,12 @@ class Simulation:
         percent_scanned = getattr(self.mission, "percent_searched", 0.0)
         success = self.outcome == OUTCOME_FOUND
         found_at = next((pos for pos, kind in self.mission.objects.items() if is_person(kind)), None)
+        if self.outcome in BATTERY_OUTCOMES:
+            reason = "battery died"
+        elif self.outcome == OUTCOME_ABORTED:
+            reason = "mission aborted"
+        else:
+            reason = None
         self.mission_summary = {
             "person_type": self.person_label() or PERSON_LABELS.get(self.person_type, "Person"),
             "weather": weather_label(self.weather),
@@ -577,6 +584,7 @@ class Simulation:
             "tiles_checked": len(self.mission.searched),
             "percent_tiles_scanned": round(max(0.0, percent_scanned), 1),
             "result": "MISSION SUCCESS" if success else "MISSION FAILURE",
+            "reason": reason,
             "traveled_path": list(self.traveled_path),
         }
 

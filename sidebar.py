@@ -77,6 +77,7 @@ SHORTCUTS = [
     ("Space", "New map"),
     ("P", "Clear targets"),
     ("Esc", "Quit"),
+    ("X", "Abort Mission")
 ]
 
 
@@ -168,7 +169,7 @@ class Sidebar:
         self.divider_ys.append(layers_bottom + px(10))
 
         self.line_h = line_h = px(18)
-        self.shortcuts_top = height - pad - (len(SHORTCUTS) + 1) * line_h
+        self.shortcuts_top = height - pad - (len(SHORTCUTS)) * line_h
         self.show_shortcuts = self.shortcuts_top > layers_bottom + px(12)
         self.fps_pos = (width - pad, height - pad)
 
@@ -505,7 +506,8 @@ class Sidebar:
 
         self._action(surface, self.pause_rect, "Resume" if paused else "Pause",
                      "play" if paused else "pause", mouse_pos, primary=True)
-        self._action(surface, self.reset_rect, "Reset", "reset", mouse_pos)
+        if mission_summary is None:
+            self._action(surface, self.reset_rect, "Reset", "reset", mouse_pos)
         self._action(surface, self.debug_rect, "Hide Unknown" if show_hidden else "Show Unknown",
                      "eye" if show_hidden else "eye_off", mouse_pos)
 
@@ -557,7 +559,7 @@ class Sidebar:
                          (pad + px(120), y - px(1)))
 
         success = summary["result"] == "MISSION SUCCESS"
-        card = pygame.Rect(pad, self.detail_rows[len(stats)] + px(4), inner, px(26))   # under the last row
+        card = pygame.Rect(pad, self.detail_rows[len(stats)] + px(8), inner, px(26))   # under the last row
         pygame.draw.rect(surface, (232, 245, 233) if success else (252, 232, 230),
                          card, border_radius=px(6))
         result_font = make_font(px(14), medium=True)
